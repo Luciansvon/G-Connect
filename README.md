@@ -63,11 +63,21 @@ Alias folder: `home`, `desktop`, `documents`, `downloads`, `pictures`, `music`, 
 
 Bridge ini menjalankan perintah shell sebagai user kamu. Perlakukan token seperti password.
 
+## Skill untuk Gemini Web
+
+File skill siap-upload ada di `gemini-skill/SKILL.md` (atau zip `gemini-skill/gconnect-skill.zip` berisi `SKILL.md` di root).
+
+- Buka `gemini.google.com` → **Skills** → **Upload skill** → pilih zip tersebut, atau
+- tempel isi `SKILL.md` ke instruksi Gem / Custom instructions.
+
+Skill ini mengajarkan Gemini delapan aksi Gconnect v0.5.0 (termasuk clipboard dan layar), format blok `gemini-pc` tanpa field `risiko` (risiko selalu ditentukan extension), batch 1–3 blok per balasan, dan cara membaca balasan `HASIL`.
+
 ## Tes
 
 ```powershell
 node bridge\selftest.mjs
 node extension\content\protocol.test.mjs
+node extension\test\background.test.mjs
 ```
 
 ## Kalau Gemini ubah tampilan
