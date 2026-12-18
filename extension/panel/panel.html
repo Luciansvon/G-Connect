@@ -15,7 +15,7 @@
 
   <header>
     <div class="mark" aria-hidden="true"></div>
-    <div class="brand">Gconnect<span>Windows bridge · v0.5.0</span></div>
+    <div class="brand">Gconnect<span id="version"></span></div>
     <div id="status" class="pill"><span class="dot"></span>memuat…</div>
     <button id="pause" class="small ghost" type="button">Jeda</button>
   </header>
@@ -25,6 +25,13 @@
     <span><b>Gconnect dijeda</b>Permintaan Gemini diabaikan sampai kamu lanjutkan.</span>
     <button id="resume" class="small" type="button">Lanjutkan</button>
   </div>
+
+  <!-- banner akses penuh -->
+  <div id="full-banner" class="banner hidden" role="status">
+    <span><b>Akses penuh aktif</b>Gemini bisa menjalankan PowerShell dan menerima hasilnya. Jeda mencabut akses otomatis.</span>
+  </div>
+
+  <p class="note hidden" id="progress" role="status">Menjalankan permintaan…</p>
 
   <!-- kartu izin -->
   <section id="pending-box" class="glass hero hidden" aria-live="polite">
@@ -55,11 +62,31 @@
     <p id="send-note" class="note"></p>
   </section>
 
+  <!-- mode akses -->
+  <section class="section" aria-labelledby="access-title">
+    <h2 class="card-title" id="access-title">Mode akses</h2>
+    <div class="modes" role="radiogroup" aria-labelledby="access-title">
+      <label class="mode">
+        <input type="radio" name="access-mode" value="ask" />
+        <span class="mode-body"><b>Minta persetujuan</b><small>Tanya dulu, kecuali untuk aksi baca yang kamu centang.</small></span>
+      </label>
+      <label class="mode">
+        <input type="radio" name="access-mode" value="auto" />
+        <span class="mode-body"><b>Setujui atas nama saya</b><small>File, aplikasi, layar, clipboard dan MCP otomatis. PowerShell tetap minta izin.</small></span>
+      </label>
+      <label class="mode full">
+        <input type="radio" name="access-mode" value="full" />
+        <span class="mode-body"><b>Akses penuh</b><small>Termasuk PowerShell. Gemini bisa mengubah file dan menerima data pribadi tanpa bertanya lagi.</small></span>
+      </label>
+    </div>
+    <p class="note">Hasil otomatis kembali ke chat asal. Mode otomatis berlaku di tab Gemini yang dipilih sampai kamu menjeda atau menutup tab.</p>
+  </section>
+
   <!-- izin awet -->
   <section class="section">
     <h2 class="card-title">Izin awet</h2>
-    <p class="note">Aksi baca yang dicentang langsung dijalankan tanpa kartu izin. Hasilnya tetap dikirim ke Gemini. Aksi tulis dan eksekusi tidak pernah bisa di-awetkan.</p>
-    <div class="checks">
+    <p id="allow-note" class="note">Gemini langsung menerima hasil untuk aksi baca yang dicentang.</p>
+    <div id="allow-checks" class="checks">
       <label class="check"><input type="checkbox" data-allow="lihat_folder" /><span>lihat_folder</span></label>
       <label class="check"><input type="checkbox" data-allow="baca_file" /><span>baca_file</span></label>
       <label class="check"><input type="checkbox" data-allow="baca_klip" /><span>baca_klip</span></label>
@@ -132,7 +159,7 @@
     </div>
   </section>
 
-  <p id="footnote" class="footnote">127.0.0.1:38471 · v0.5.0</p>
+  <p id="footnote" class="footnote">127.0.0.1:38471</p>
 </div>
 
 <script src="../content/protocol.js"></script>

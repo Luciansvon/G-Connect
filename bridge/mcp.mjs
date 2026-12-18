@@ -85,10 +85,14 @@ class McpClient {
   }
 
   write(obj) {
+    if (this.closed || !this.child?.stdin) return;
     this.child.stdin.write(`${JSON.stringify(obj)}\n`);
   }
 
   request(method, params = {}) {
+    if (this.closed || !this.child?.stdin) {
+      return Promise.reject(new Error('klien MCP sudah ditutup'));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

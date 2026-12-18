@@ -23,6 +23,7 @@ check('label selalu dari tabel lokal',
   P.parseBlock('{"aksi":"tulis_file","label":"Aman","risiko":"rendah","data":{}}')?.label, 'Tulis file');
 check('JSON belum lengkap ditolak', P.parseBlock('{"aksi":"lihat_folder","data":{"loka'), null);
 check('aksi tak dikenal ditolak', P.parseBlock('{"aksi":"hapus_disk","data":{}}'), null);
+check('nama properti bawaan ditolak', P.parseBlock('{"aksi":"constructor"}'), null);
 check('teks biasa ditolak', P.parseBlock('Halo, apa kabar?'), null);
 check(
   'kurung kurawal di dalam string aman',

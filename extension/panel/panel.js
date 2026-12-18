@@ -1,5 +1,6 @@
 const P = globalThis.Gconnect;
 const $ = (id) => document.getElementById(id);
+$('version').textContent = 'Ekstensi v' + chrome.runtime.getManifest().version;
 
 let current = null;
 let connected = null;
@@ -59,6 +60,22 @@ function renderPause(state) {
   $('pause').textContent = state.paused ? 'Lanjutkan' : 'Jeda';
 }
 
+function renderAccess(state) {
+  const mode = state.accessMode || 'ask';
+  document.querySelectorAll('input[name="access-mode"]').forEach((el) => {
+    el.checked = el.value === mode;
+    el.disabled = state.paused;
+    el.closest('.mode')?.classList.toggle('selected', el.checked);
+  });
+  $('full-banner').classList.toggle('hidden', !(mode === 'full' && !state.paused));
+  const dim = mode !== 'ask';
+  $('allow-checks').classList.toggle('disabled', dim);
+  $('allow-checks').querySelectorAll('input').forEach((el) => { el.disabled = dim; });
+  $('allow-note').textContent = dim
+    ? 'Izin awet hanya berlaku di mode Minta persetujuan.'
+    : 'Gemini langsung menerima hasil untuk aksi baca yang dicentang.';
+}
+
 function renderAdapter(adapter) {
   const box = $('adapter');
   if (!adapter) {
@@ -71,8 +88,9 @@ function renderAdapter(adapter) {
     <div class="line"><span>Kontainer balasan</span><b>${esc(adapter.container || 'tidak ketemu')}</b></div>
     <div class="line"><span>Kotak chat</span>${ok(adapter.composer)}</div>
     <div class="line"><span>Tombol kirim</span>${ok(adapter.sendButton)}</div>
-    <div class="line"><span>Blok kode terlihat</span><b>${Number(adapter.codeBlocks) || 0}</b></div>
-    <div class="line"><span>Sedang menulis</span>${ok(adapter.streaming)}</div>`;
+    <div class="line"><span>Aksi di balasan terakhir</span><b>${Number(adapter.actionCount) || 0}</b></div>
+    <div class="line"><span>Menunggu balasan baru</span>${ok(adapter.waitingResponse)}</div>
+    <div class="line" title="${esc(adapter.streamingMatch || '')}"><span>Sedang menulis</span>${ok(adapter.streaming)}</div>`;
 }
 
 function stopCountdown() {
@@ -101,7 +119,8 @@ function startCountdown(expiresAt) {
 function renderPending(state) {
   const p = state.pending;
   const box = $('pending-box');
-  if (!p || p.state !== 'pending') {
+  $('progress').classList.toggle('hidden', !(p?.state === 'executing' || (p?.state === 'pending' && p.auto)));
+  if (!p || p.auto || p.state !== 'pending') {
     box.classList.add('hidden');
     stopCountdown();
     return;
@@ -117,7 +136,7 @@ function renderPending(state) {
 
   $('pending-list').innerHTML = batch
     .map((a, i) => {
-      const eligible = !p.mcp && P.PERMANENT_OK.includes(a.aksi);
+      const eligible = state.accessMode === 'ask' && !p.mcp && P.PERMANENT_OK.includes(a.aksi);
       const checked = eligible && state.allowlist?.[a.aksi] ? ' checked' : '';
       const summary = a.ringkasan ? `<p class="kata">Kata Gemini: “${esc(a.ringkasan)}”</p>` : '';
       const check = eligible
@@ -154,9 +173,10 @@ function renderResult(state) {
     const sent = p.sent;
     $('send-note').textContent = sent?.ok
       ? 'Terkirim ke chat.'
-      : 'Belum terkirim: ' + (sent?.error || 'belum dicoba') + '. Klik Kirim ulang.';
+      : 'Belum terkirim' + (sent?.stage ? ` [${sent.stage}]` : '') + '. ' + (sent?.error || 'Belum ada konfirmasi.');
   }
-  $('resend').disabled = !p.tabId;
+  $('resend').hidden = !p.tabId || !!p.sent?.ok || !p.text;
+  $('resend').disabled = state.paused;
 }
 
 function renderAllowlist(state) {
@@ -205,9 +225,10 @@ async function load() {
   const portEl = $('port');
   if (!dirtyToken && document.activeElement !== tokenEl) tokenEl.value = state.token || '';
   if (!dirtyPort && document.activeElement !== portEl) portEl.value = state.port || 38471;
-  $('footnote').textContent = `127.0.0.1:${state.port || 38471} · v0.5.0`;
+  $('footnote').textContent = `127.0.0.1:${state.port || 38471}`;
   renderStatus(state);
   renderPause(state);
+  renderAccess(state);
   renderAdapter(state.adapter);
   renderAllowlist(state);
   renderPending(state);
@@ -332,8 +353,11 @@ $('reject').onclick = async () => {
 
 $('resend').onclick = async () => {
   showAlert('');
+  const btn = $('resend');
+  btn.disabled = true;
   $('send-note').textContent = 'mengirim…';
   const res = await send('SEND_AGAIN');
+  btn.disabled = false;
   if (!res?.ok) showAlert(res?.error || 'Gagal mengirim.');
   await load();
 };
@@ -353,7 +377,8 @@ $('clear').onclick = async () => {
 
 $('pause').onclick = async () => {
   showAlert('');
-  await send('SET_PAUSED', { paused: !current?.paused });
+  const res = await send('SET_PAUSED', { paused: !current?.paused });
+  if (!res?.ok) showAlert(res?.error || 'Gagal mengubah status jeda.');
   await load();
   refreshHistory();
 };
@@ -363,6 +388,16 @@ $('resume').onclick = async () => {
   await send('SET_PAUSED', { paused: false });
   await load();
 };
+
+document.querySelectorAll('input[name="access-mode"]').forEach((el) => {
+  el.addEventListener('change', async () => {
+    if (!el.checked) return;
+    showAlert('');
+    const res = await send('SET_ACCESS_MODE', { mode: el.value });
+    if (res?.error) showAlert(res.error);
+    await load();
+  });
+});
 
 document.querySelectorAll('[data-allow]').forEach((el) => {
   el.addEventListener('change', async () => {
@@ -429,6 +464,8 @@ chrome.runtime.onMessage.addListener((msg) => {
 load().then(() => {
   testConnection();
   loadMcp();
-  send('CHECK_TAB');
+  send('CHECK_TAB').then(res => {
+    if (res?.error && !$('alert').textContent) showAlert(res.error);
+  });
 });
 refreshHistory();

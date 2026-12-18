@@ -10,9 +10,21 @@ export const HISTORY_FILE = path.join(DIR, 'history.json');
 const MAX_HISTORY = 200;
 
 async function atomicWrite(file, data) {
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
   await fs.writeFile(tmp, data, 'utf8');
-  await fs.rename(tmp, file); // Di Windows Node mengganti file tujuan yang sudah ada.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await fs.rename(tmp, file); // Di Windows Node mengganti file tujuan yang sudah ada.
+      return;
+    } catch (e) {
+      if ((e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES') && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+        continue;
+      }
+      await fs.unlink(tmp).catch(() => {});
+      throw e;
+    }
+  }
 }
 
 async function readJson(file, fallback) {

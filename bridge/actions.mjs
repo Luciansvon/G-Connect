@@ -215,7 +215,7 @@ export async function executeAction(payload = {}) {
       const folder = data.folder ? resolvePath(data.folder) : path.join(os.homedir(), 'Pictures', 'Gconnect');
       assertWritable(folder);
       await fs.mkdir(folder, { recursive: true });
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace('.', '-').slice(0, 19);
       const file = path.join(folder, `layar-${stamp}.png`);
       const script = [
         'Add-Type -AssemblyName System.Windows.Forms',

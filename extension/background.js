@@ -1,5 +1,8 @@
 // Dispatcher tunggal. Semua state penting disimpan di chrome.storage.local
 // supaya service worker yang mati tidak menghilangkan aksi yang menunggu.
+importScripts('content/protocol.js');
+const { ACTIONS, PERMANENT_OK, MAX_BATCH } = globalThis.Gconnect;
+
 const DEFAULTS = {
   token: '',
   port: 38471,
@@ -10,8 +13,7 @@ const DEFAULTS = {
   seenHashes: [],
 };
 
-const PERMANENT_OK = ['lihat_folder', 'baca_file', 'baca_klip', 'ambil_layar'];
-const MAX_BATCH = 5;
+const ACCESS_MODES = ['ask', 'auto', 'full'];
 const PENDING_TTL_MS = 5 * 60 * 1000;
 const ALARM = 'gconnect-expiry';
 const NOTIF_PENDING = 'gconnect-pending';
@@ -30,8 +32,17 @@ function normAllowlist(raw) {
 }
 
 async function state() {
-  const s = await chrome.storage.local.get(DEFAULTS);
-  const out = { ...DEFAULTS, ...s, allowlist: normAllowlist(s.allowlist) };
+  const [s, session] = await Promise.all([
+    chrome.storage.local.get(DEFAULTS),
+    chrome.storage.session.get({ accessMode: 'ask', accessTab: null }),
+  ]);
+  const out = {
+    ...DEFAULTS,
+    ...s,
+    accessMode: session.accessTab && ACCESS_MODES.includes(session.accessMode) ? session.accessMode : 'ask',
+    accessTab: session.accessTab,
+    allowlist: normAllowlist(s.allowlist),
+  };
   // Setelah service worker restart, 'executing' tanpa busy berarti eksekusi terputus.
   // Jangan ulang otomatis (efek samping mungkin sudah terjadi); tandai selesai-gagal.
   if (!busy && out.pending?.state === 'executing') {
@@ -99,6 +110,7 @@ async function bridge(path, body) {
     method: body ? 'POST' : 'GET',
     headers: { 'content-type': 'application/json', 'x-bridge-token': token },
     body: body ? JSON.stringify(body) : undefined,
+    signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(70_000) : undefined,
   });
   const data = await res.json().catch(() => ({ ok: false, error: `Balasan bukan JSON (HTTP ${res.status}).` }));
   if (!res.ok && data.ok !== false) data.ok = false;
@@ -143,12 +155,17 @@ async function ensureAdapter(tabId) {
   throw new Error('Content script belum siap. Muat ulang tab Gemini.');
 }
 
-async function sendToTab(tabId, text) {
+async function sendToTab(tabId, text, chat) {
+  if (!chat) return { ok: false, error: 'Percakapan asal tidak diketahui.' };
   if (!tabId) return { ok: false, error: 'Tab Gemini tidak diketahui.' };
   try {
     await ensureAdapter(tabId);
-    return await chrome.tabs.sendMessage(tabId, { type: 'SEND_TO_GEMINI', text });
+    if ((await state()).paused) return { ok: false, error: 'Gconnect dijeda.' };
+    const sent = (await chrome.tabs.sendMessage(tabId, { type: 'SEND_TO_GEMINI', text, chat })) || { ok: false, error: 'Belum ada konfirmasi dari tab Gemini.' };
+    if (!sent.ok) notifyDesktop('gconnect-send-fail', 'Gconnect - hasil belum terkirim', '[' + (sent.stage || '?') + '] ' + (sent.error || 'Tidak ada keterangan.'));
+    return sent;
   } catch (e) {
+    notifyDesktop('gconnect-send-fail', 'Gconnect - hasil belum terkirim', 'Tab Gemini tidak merespons: ' + e.message);
     return { ok: false, error: 'Tab Gemini tidak merespons: ' + e.message };
   }
 }
@@ -185,6 +202,14 @@ function allEligible(batch, allowlist) {
   return batch.length > 0 && batch.every((a) => PERMANENT_OK.includes(a.aksi) && allowlist[a.aksi] === true);
 }
 
+function canAutoApprove(batch, s, tabId) {
+  if (!batch.length || !tabId) return false;
+  if (s.accessMode !== 'ask' && s.accessTab !== tabId) return false;
+  if (s.accessMode === 'full') return true;
+  if (s.accessMode === 'auto') return batch.every((a) => a.risiko !== 'tinggi');
+  return allEligible(batch, s.allowlist);
+}
+
 async function executePending() {
   if (busy) return { ok: false, error: 'Aksi lain sedang dijalankan.' };
   if (lock) return { ok: false, error: 'Aksi lain sedang diproses.' };
@@ -192,6 +217,7 @@ async function executePending() {
   try {
     const s0 = await state();
     const p0 = s0.pending;
+    if (s0.paused) return { ok: false, error: 'Gconnect dijeda.' };
     if (!p0) return { ok: false, error: 'Tidak ada aksi yang menunggu.' };
     if (p0.state === 'executing') return { ok: false, error: 'Aksi sedang dijalankan.' };
     if (p0.state !== 'pending') return { ok: false, error: 'Aksi sudah selesai.' };
@@ -236,9 +262,13 @@ async function executePending() {
       const batch = p0.batch || [];
       for (let i = 0; i < batch.length; i++) {
         const a = batch[i];
+        if (overallOk && (await state()).paused) {
+          overallOk = false;
+          firstError = 'Gconnect dijeda';
+        }
         if (!overallOk) {
           results.push({ aksi: a.aksi, dibatalkan: true });
-          text += `\n\nHASIL ${a.aksi}: DIBATALKAN (aksi sebelumnya gagal)`;
+          text += `\n\nHASIL ${a.aksi}: DIBATALKAN (${firstError === 'Gconnect dijeda' ? firstError : 'aksi sebelumnya gagal'})`;
           continue;
         }
         let data;
@@ -263,7 +293,7 @@ async function executePending() {
       }
     }
 
-    const sent = tabId ? await sendToTab(tabId, text) : { ok: false, error: 'Hasil MCP hanya tampil di panel (tidak ada tab Gemini).' };
+    const sent = tabId ? await sendToTab(tabId, text, p0.chat) : { ok: false, error: 'Hasil MCP hanya tampil di panel (tidak ada tab Gemini).' };
     const latest = await state();
     const cur = latest.pending || p0;
     await patch({
@@ -291,16 +321,21 @@ async function executePending() {
 }
 
 async function handleActionsDetected(msg, sender) {
-  if (lock) return { ok: false, retry: true, reason: 'aksi lain sedang diproses' };
+  if (lock || busy) return { ok: false, retry: true, reason: 'aksi lain sedang diproses' };
   lock = true;
-  let auto = false;
   try {
     const s = await state();
     if (s.paused) return { ok: false, paused: true };
     const incoming = Array.isArray(msg.actions) ? msg.actions.slice(0, MAX_BATCH) : [];
     if (!incoming.length) return { ok: false, error: 'Tidak ada aksi.' };
 
-    // Hash yang sudah antre/selesai dibuang (dedupe antar-tab / scan berulang).
+    if (!sender.tab?.id || !msg.chat || sender.frameId !== 0 ||
+        new URL(sender.url).origin !== 'https://gemini.google.com' ||
+        incoming.some(a => !a || !Object.hasOwn(ACTIONS, a.aksi))) {
+      return { ok: false, error: 'Asal atau aksi tidak valid.' };
+    }
+
+    // Satu permintaan hanya boleh masuk antrean sekali meski adapter memindai ulang.
     const seenSet = new Set(s.seenHashes || []);
     const fresh = incoming.filter((a) => a && typeof a.aksi === 'string' && !seenSet.has(a.hash));
     if (!fresh.length) return { ok: true, duplicate: true };
@@ -311,27 +346,26 @@ async function handleActionsDetected(msg, sender) {
     const now = Date.now();
     const batch = fresh.map((a) => ({
       aksi: a.aksi,
-      label: a.label || a.aksi,
-      risiko: a.risiko || 'tinggi',
+      ...ACTIONS[a.aksi],
       ringkasan: a.ringkasan || '',
       data: a.data && typeof a.data === 'object' ? a.data : {},
       hash: a.hash || fnv(JSON.stringify(a)),
     }));
     const tabId = sender.tab?.id ?? null;
+    const auto = canAutoApprove(batch, s, tabId);
     const pending = {
+      auto,
       batch,
       tabId,
+      chat: msg.chat,
       at: now,
       expiresAt: now + PENDING_TTL_MS,
       state: 'pending',
     };
     const seenHashes = [...(s.seenHashes || []), ...batch.map((a) => a.hash)].slice(-100);
 
-    if (allEligible(batch, s.allowlist)) {
-      await patch({ pending, seenHashes });
-      auto = true;
-    } else {
-      await patch({ pending, seenHashes });
+    await patch({ pending, seenHashes });
+    if (!auto) {
       scheduleExpiry(pending.expiresAt);
       const titles = batch.map((a) => a.label).join(', ');
       notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', titles);
@@ -347,13 +381,24 @@ async function handleActionsDetected(msg, sender) {
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   (async () => {
     try {
+      if (sender.tab && !['ACTIONS_DETECTED', 'ADAPTER_STATUS'].includes(msg?.type) &&
+          sender.url !== chrome.runtime.getURL('panel/panel.html')) {
+        return respond({ ok: false, error: 'Buka panel Gconnect untuk tindakan ini.' });
+      }
       switch (msg?.type) {
         case 'ACTIONS_DETECTED':
           return respond(await handleActionsDetected(msg, sender));
 
-        case 'ADAPTER_STATUS':
-          await patch({ adapter: { ...msg.status, at: Date.now() } });
+        case 'ADAPTER_STATUS': {
+          if (sender.frameId !== 0 || !sender.url || new URL(sender.url).origin !== 'https://gemini.google.com') {
+            return respond({ ok: false, error: 'Asal status tidak valid.' });
+          }
+          const { accessTab } = await chrome.storage.session.get({ accessTab: null });
+          if (!accessTab || sender.tab?.id === accessTab) {
+            await patch({ adapter: { ...msg.status, tabId: sender.tab?.id, at: Date.now() } });
+          }
           return respond({ ok: true });
+        }
 
         case 'EXECUTE_PENDING':
           return respond(await executePending());
@@ -378,13 +423,19 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         }
 
         case 'SEND_AGAIN': {
-          const s = await state();
-          const p = s.pending;
-          if (!p?.text) return respond({ ok: false, error: 'Belum ada hasil untuk dikirim.' });
-          if (!p.tabId) return respond({ ok: false, error: 'Tidak ada tab Gemini untuk hasil ini.' });
-          const sent = await sendToTab(p.tabId, pendingText(p));
-          await patch({ pending: { ...p, sent } });
-          return respond({ ok: true, sent });
+          if (busy || lock) return respond({ ok: false, error: 'Pengiriman sedang berlangsung.' });
+          busy = true;
+          try {
+            const { pending: p, paused } = await state();
+            if (paused || !p?.text || !p.tabId || p.sent?.ok) {
+              return respond({ ok: false, error: 'Tidak ada hasil yang bisa dikirim ulang.' });
+            }
+            const sent = await sendToTab(p.tabId, pendingText(p), p.chat);
+            await patch({ pending: { ...p, sent } });
+            return respond({ ok: true, sent });
+          } finally {
+            busy = false;
+          }
         }
 
         case 'CLEAR_PENDING': {
@@ -430,6 +481,23 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           return respond({ ok: true, allowlist: next });
         }
 
+        case 'SET_ACCESS_MODE': {
+          const mode = String(msg.mode || '');
+          if (!ACCESS_MODES.includes(mode)) return respond({ ok: false, error: 'Mode akses tidak dikenal.' });
+          let accessTab = null;
+          if (mode !== 'ask') {
+            const [active] = await chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true, currentWindow: true });
+            if (!active?.id) return respond({ ok: false, error: 'Buka tab Gemini untuk mengaktifkan mode ini.' });
+            if ((await state()).paused) return respond({ ok: false, error: 'Lanjutkan Gconnect dulu.' });
+            accessTab = active.id;
+            const status = await ensureAdapter(accessTab);
+            await patch({ adapter: { ...status, tabId: accessTab, at: Date.now() } });
+          }
+          await chrome.storage.session.set({ accessMode: mode, accessTab });
+          notify();
+          return respond({ ok: true, accessMode: mode });
+        }
+
         case 'SET_PAUSED': {
           const paused = Boolean(msg.paused);
           if (!paused) {
@@ -441,6 +509,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           let result;
           try {
             const s = await state();
+            await chrome.storage.session.set({ accessMode: 'ask', accessTab: null });
             if (s.pending?.state === 'pending' && !busy) {
               chrome.alarms.clear(ALARM).catch(() => {});
               clearNotif(NOTIF_PENDING);
@@ -463,6 +532,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           if (busy) return respond({ ok: false, error: 'Aksi lain sedang dijalankan.' });
           if (lock) return respond({ ok: false, error: 'Aksi lain sedang diproses.' });
           lock = true;
+          let auto = false;
           try {
             const s = await state();
             if (s.paused) return respond({ ok: false, error: 'Gconnect sedang dijeda.' });
@@ -483,7 +553,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
             if (!args || typeof args !== 'object' || Array.isArray(args)) return respond({ ok: false, error: 'Argumen harus berupa objek JSON.' });
             const now = Date.now();
             const aksi = `mcp:${server}:${tool}`;
+            auto = s.accessMode !== 'ask';
             const pending = {
+              auto,
               batch: [{ aksi, label: `MCP ${server}/${tool}`, risiko: 'sedang', ringkasan: '', data: args, hash: fnv(aksi) }],
               mcp: { server, tool, arguments: args },
               tabId: null,
@@ -492,12 +564,16 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
               state: 'pending',
             };
             await patch({ pending });
-            scheduleExpiry(pending.expiresAt);
-            notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', `MCP ${server}/${tool}`);
-            return respond({ ok: true, waiting: true });
+            if (!auto) {
+              scheduleExpiry(pending.expiresAt);
+              notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', `MCP ${server}/${tool}`);
+              return respond({ ok: true, waiting: true });
+            }
           } finally {
             lock = false;
           }
+          const res = await executePending();
+          return respond({ ok: res.ok !== false, auto: true, result: res.result, sent: res.sent, error: res.error });
         }
 
         case 'CHECK_TAB': {
@@ -505,7 +581,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           if (!tab) return respond({ ok: false, error: 'Tab gemini.google.com tidak terbuka.' });
           try {
             const status = await ensureAdapter(tab.id);
-            await patch({ adapter: { ...status, at: Date.now() } });
+            await patch({ adapter: { ...status, tabId: tab.id, at: Date.now() } });
             return respond({ ok: true, tabId: tab.id, status });
           } catch (e) {
             return respond({ ok: false, error: e.message });
@@ -542,6 +618,13 @@ if (chrome.notifications?.onClicked) {
     }
   });
 }
+
+chrome.tabs.onRemoved.addListener(async tabId => {
+  const { accessTab } = await chrome.storage.session.get({ accessTab: null });
+  if (tabId !== accessTab) return;
+  await chrome.storage.session.set({ accessMode: 'ask', accessTab: null });
+  notify();
+});
 
 chrome.runtime.onStartup?.addListener(async () => {
   const s = await state().catch(() => null);

@@ -7,12 +7,20 @@ import { createBridgeServer } from '../../bridge/server.mjs';
 import { getToken } from '../../bridge/state.mjs';
 
 const store = {};
+const session = {};
+const onTabRemoved = [];
+await import('../content/protocol.js');
+globalThis.importScripts = () => {};
 const listeners = { message: [], alarm: [], notif: [] };
 const alarms = {};
 const notifications = [];
 
 globalThis.chrome = {
   storage: {
+    session: {
+      async get(defaults) { return { ...defaults, ...session }; },
+      async set(next) { Object.assign(session, next); },
+    },
     local: {
       async get(defaults) {
         return { ...defaults, ...structuredClone(store) };
@@ -33,7 +41,8 @@ globalThis.chrome = {
       globalThis.__sent = [...(globalThis.__sent || []), { tabId, msg }];
       return { ok: true };
     },
-    query: async () => [],
+    query: async () => [{ id: 1, active: true }],
+    onRemoved: { addListener: fn => onTabRemoved.push(fn) },
     create: async () => ({}),
   },
   alarms: {
@@ -63,7 +72,9 @@ const send = (msg, tabId = 1) =>
     let done = false;
     const respond = (v) => { if (!done) { done = true; resolve(v); } };
     const handler = listeners.message[listeners.message.length - 1];
-    handler(msg, { tab: { id: tabId } }, respond);
+    const fromTab = msg.type === 'ACTIONS_DETECTED';
+    const sender = fromTab ? { tab: { id: tabId }, frameId: 0, url: 'https://gemini.google.com/app/uji' } : {};
+    handler(fromTab ? { chat: '/app/uji', ...msg } : msg, sender, respond);
   });
 
 let pass = 0;
@@ -84,12 +95,12 @@ const action = (aksi, data, hash) => ({
 
 try {
   // 1. aksi berisiko -> menunggu, alarm + notifikasi dibuat
-  const r1 = await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_klip', { isi: 'x' }, 'h1')] });
+  const r1 = await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_file', { lokasi: path.join(tmp, 'x.txt'), isi: 'x' }, 'h1')] });
   let st = await send({ type: 'GET_STATE' });
   check('aksi non-eligible menunggu izin', r1.waiting === true && st.pending?.state === 'pending' && alarms['gconnect-expiry'] && notifications.length === 1);
 
   // 2. hash sama -> duplicate
-  const dup = await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_klip', { isi: 'x' }, 'h1')] });
+  const dup = await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_file', { lokasi: path.join(tmp, 'x.txt'), isi: 'x' }, 'h1')] });
   check('hash sama dibuang sebagai duplicate', dup.duplicate === true);
 
   // 3. batch: eksekusi ganda dicegah; eksekusi berurutan; berhenti di gagal pertama
@@ -97,13 +108,13 @@ try {
   const oneOk = exec.filter((r) => r.ok).length;
   st = await send({ type: 'GET_STATE' });
   check('dua EXECUTE_PENDING bersamaan hanya satu yang jalan', oneOk === 1, JSON.stringify(exec.map((r) => r.ok)));
-  check('tulis_klip selesai dan terkirim', st.pending?.state === 'done' && st.pending?.result?.ok === true, JSON.stringify(st.pending?.result));
+  check('tulis_file selesai dan terkirim', st.pending?.state === 'done' && st.pending?.result?.ok === true && st.pending.sent.ok, JSON.stringify(st.pending?.result));
 
   const rej = await send({ type: 'REJECT_PENDING' });
   check('tolak setelah selesai ditolak', rej.ok === false);
 
   // 4. reject saat executing ditolak
-  await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_klip', { isi: 'y' }, 'h2')] });
+  await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_file', { lokasi: path.join(tmp, 'y.txt'), isi: 'y' }, 'h2')] });
   const execP = send({ type: 'EXECUTE_PENDING' });
   const rejDuring = await send({ type: 'REJECT_PENDING' });
   await execP;
@@ -249,6 +260,60 @@ try {
     cek.ok === true && injected === true && cek.status?.composer === true, JSON.stringify(cek));
   chrome.tabs.query = queryAsli;
   chrome.tabs.sendMessage = sendAsli;
+
+  // 17. mode akses: auto & penuh, hasil tetap otomatis dikirim ke Gemini
+  const modeBad = await send({ type: 'SET_ACCESS_MODE', mode: 'bebas' });
+  check('mode akses tak dikenal ditolak', modeBad.ok === false, JSON.stringify(modeBad));
+  await send({ type: 'SET_ACCESS_MODE', mode: 'auto' });
+  const autoMid = await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('tulis_file', { lokasi: path.join(tmp, 'mode.txt'), isi: 'mode-auto' }, 'h-mode-auto'), risiko: 'sedang' }] });
+  st = await send({ type: 'GET_STATE' });
+  check('mode Setujui atas nama saya: aksi sedang jalan otomatis',
+    autoMid.auto === true && st.pending?.state === 'done' && st.accessMode === 'auto' && await fs.readFile(path.join(tmp, 'mode.txt'), 'utf8') === 'mode-auto', JSON.stringify(autoMid).slice(0, 200));
+
+  const autoHigh = await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('jalankan_perintah', { perintah: 'Write-Output aman' }, 'h-mode-auto-high'), risiko: 'rendah' }] });
+  st = await send({ type: 'GET_STATE' });
+  check('mode Setujui atas nama saya: perintah risiko tinggi tetap minta izin',
+    autoHigh.waiting === true && st.pending?.state === 'pending' && st.pending.batch[0].risiko === 'tinggi');
+  await send({ type: 'REJECT_PENDING' });
+
+  await send({ type: 'SET_ACCESS_MODE', mode: 'full' });
+  const beforeSent = (globalThis.__sent || []).length;
+  const fullHigh = await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('jalankan_perintah', { perintah: 'Write-Output aman' }, 'h-mode-full-high'), risiko: 'tinggi' }] });
+  st = await send({ type: 'GET_STATE' });
+  const newSent = (globalThis.__sent || []).slice(beforeSent);
+  const sentChat = newSent.filter(x => x.msg.type === 'SEND_TO_GEMINI').length === 1 &&
+    newSent.some(x => x.tabId === 1 && x.msg.chat === '/app/uji' && /HASIL jalankan_perintah:[\s\S]*aman/.test(x.msg.text));
+  check('mode Akses penuh: perintah risiko tinggi jalan & hasil otomatis dikirim ke Gemini',
+    fullHigh.auto === true && st.pending?.state === 'done' && st.pending?.result?.ok === true && sentChat,
+    JSON.stringify({ auto: fullHigh.auto, state: st.pending?.state, sentChat }).slice(0, 300));
+
+  check('hasil yang sudah terkirim tidak dapat dikirim dua kali', !(await send({type:'SEND_AGAIN'})).ok);
+  const otherTab = await send({type:'ACTIONS_DETECTED', actions:[action('lihat_folder', {lokasi:tmp}, 'other')]}, 2);
+  check('mode penuh tidak berlaku di tab lain', otherTab.waiting === true);
+  await send({ type:'REJECT_PENDING' });
+  const unknown = await send({type:'ACTIONS_DETECTED', actions:[action('constructor', {}, 'unknown')]});
+  check('mode penuh menolak aksi di luar protokol', unknown.ok === false);
+  const mcpFull = await send({ type: 'MCP_RUN', server: 'tidak-ada', tool: 'x', arguments: '{}' });
+  st = await send({ type: 'GET_STATE' });
+  check('mode Akses penuh: MCP langsung dieksekusi tanpa kartu izin',
+    mcpFull.auto === true && st.pending?.state === 'done', JSON.stringify(mcpFull).slice(0, 200));
+  await onTabRemoved[0](1);
+  check('menutup tab mencabut akses penuh', (await send({type:'GET_STATE'})).accessMode === 'ask');
+  await send({type:'SET_ACCESS_MODE', mode:'full'});
+  const originalFetch = globalThis.fetch;
+  let runs = 0;
+  globalThis.fetch = async (url, options) => {
+    const res = await originalFetch(url, options);
+    if (url.endsWith('/execute') && ++runs === 1) await send({type:'SET_PAUSED', paused:true});
+    return res;
+  };
+  const pausedBatch = await send({type:'ACTIONS_DETECTED', actions:[
+    action('lihat_folder', {lokasi:tmp}, 'pause1'), action('lihat_folder', {lokasi:tmp}, 'pause2'),
+  ]});
+  globalThis.fetch = originalFetch;
+  st = await send({type:'GET_STATE'});
+  check('Jeda menghentikan sisa batch, pengiriman dan akses penuh', runs === 1 &&
+    st.paused && st.accessMode === 'ask' && !pausedBatch.sent.ok && st.pending.results[1].dibatalkan);
 } finally {
   await bridge.close();
   await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
