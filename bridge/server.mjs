@@ -62,6 +62,7 @@ export async function createBridgeServer() {
   const token = await getToken();
   // Idempotency: requestId yang sama memutar ulang hasil tanpa menjalankan aksi lagi.
   const done = new Map();
+  const inflight = new Map();
   const server = createServer(async (req, res) => {
     const ctx = { route: `${req.method || 'GET'} ${pathnameOf(req)}`, aksi: '-' };
     const send = (code, obj) => {
@@ -105,23 +106,38 @@ export async function createBridgeServer() {
         if (msg.disetujui !== true) return send(403, { ok: false, error: 'aksi belum disetujui' });
         const rid = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : null;
         if (rid && done.has(rid)) return send(done.get(rid).code, done.get(rid).body);
-        let code;
-        let out;
-        try {
-          const result = await executeAction({ aksi: msg.aksi, data: msg.data });
-          await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'ok' });
-          code = 200;
-          out = { ok: true, ...result };
-        } catch (e) {
-          await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'gagal', error: e.message });
-          code = 400;
-          out = { ok: false, error: e.message };
-        }
+        const runOnce = async () => {
+          let code;
+          let out;
+          try {
+            const result = await executeAction({ aksi: msg.aksi, data: msg.data });
+            await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'ok' });
+            code = 200;
+            out = { ok: true, ...result };
+          } catch (e) {
+            await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'gagal', error: e.message });
+            code = 400;
+            out = { ok: false, error: e.message };
+          }
+          if (rid) {
+            done.set(rid, { code, body: out });
+            if (done.size > 100) done.delete(done.keys().next().value);
+          }
+          return { code, body: out };
+        };
+        let task;
         if (rid) {
-          done.set(rid, { code, body: out });
-          if (done.size > 100) done.delete(done.keys().next().value);
+          task = inflight.get(rid);
+          if (!task) {
+            task = runOnce();
+            inflight.set(rid, task);
+            task.finally(() => inflight.delete(rid)).catch(() => {});
+          }
+        } else {
+          task = runOnce();
         }
-        return send(code, out);
+        const result = await task;
+        return send(result.code, result.body);
       }
 
       if (method === 'POST' && route === '/reject') {

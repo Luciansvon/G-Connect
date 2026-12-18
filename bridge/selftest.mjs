@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DIR, getToken } from './state.mjs';
 import { buildStartProcessCommand } from './actions.mjs';
+import { buildWindowsSpawnLine } from './mcp.mjs';
 import { createBridgeServer } from './server.mjs';
 
 let pass = 0;
@@ -141,6 +142,9 @@ try {
   const lihatBridge = await exec({ aksi: 'lihat_folder', data: { lokasi: DIR }, disetujui: true });
   check('lihat_folder folder bridge DITOLAK', lihatBridge.json?.ok === false, `error=${lihatBridge.json?.error}`);
 
+  const layarBridge = await exec({ aksi: 'ambil_layar', data: { folder: DIR }, disetujui: true });
+  check('ambil_layar folder bridge DITOLAK', layarBridge.json?.ok === false, `error=${layarBridge.json?.error}`);
+
   const idemFile = path.join(tmp, 'idem.txt');
   await fs.writeFile(idemFile, 'x', 'utf8');
   const first = await exec({ aksi: 'lihat_folder', data: { lokasi: tmp }, disetujui: true, requestId: 'uji-idem-1' });
@@ -150,6 +154,40 @@ try {
     first.json?.ok === true && replay.json?.ok === true
       && first.json.ringkasanHasil.includes('idem.txt') && replay.json.ringkasanHasil === first.json.ringkasanHasil,
     `replay=${replay.status}`);
+
+  const raceFile = path.join(tmp, 'race-append.txt');
+  const racePayload = {
+    aksi: 'jalankan_perintah',
+    data: { perintah: `Add-Content -LiteralPath '${raceFile.replace(/'/g, "''")}' -Value 'x'` },
+    ringkasan: 'race-idem',
+    disetujui: true,
+    requestId: 'uji-idem-paralel',
+  };
+  const raced = await Promise.all([exec(racePayload), exec(racePayload)]);
+  const raceLines = (await fs.readFile(raceFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length;
+  check('requestId paralel hanya sekali berefek samping',
+    raced.every((r) => r.status === 200 && r.json?.ok === true) && raceLines === 1,
+    `lines=${raceLines}`);
+
+  const markerReject = `reject-race-${Date.now()}`;
+  const rejects = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+    post('/reject', { aksi: 'uji_race', ringkasan: `${markerReject}-${i}`, risiko: 'rendah', hasil: 'ditolak' })));
+  const histRace = await req('/history');
+  const loggedRejects = histRace.json.items.filter((i) => String(i.ringkasan).startsWith(markerReject)).length;
+  check('12 /reject paralel tercatat semua',
+    rejects.every((r) => r.status === 200) && loggedRejects === 12,
+    `status=${[...new Set(rejects.map((r) => r.status))]} logged=${loggedRejects}`);
+
+  const spawnLine = buildWindowsSpawnLine('C:\\Program Files\\nodejs\\node.exe', ['C:\\tmp\\a b\\server.mjs', '--x=1']);
+  check('spawn MCP Windows mengutip path berspasi',
+    spawnLine === '"C:\\Program Files\\nodejs\\node.exe" "C:\\tmp\\a b\\server.mjs" "--x=1"',
+    spawnLine);
+
+  const klipBesar = 'a'.repeat(25000);
+  const tulisBesar = await exec({ aksi: 'tulis_klip', data: { isi: klipBesar }, disetujui: true });
+  check('tulis_klip 25.000 char berhasil',
+    tulisBesar.json?.ok === true && tulisBesar.json?.panjang === 25000,
+    `status=${tulisBesar.status} error=${tulisBesar.json?.error}`);
 
   const clipIsi = `Gconnect uji 'kutip' & <tag> "x" ${Date.now()}`;
   const tulisKlip = await exec({ aksi: 'tulis_klip', data: { isi: clipIsi }, disetujui: true });

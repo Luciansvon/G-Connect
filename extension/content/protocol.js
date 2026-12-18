@@ -99,10 +99,10 @@ Kamu terhubung ke PC Windows pengguna lewat ekstensi Gconnect.
 ${daftar}
 5. Bentuk data tiap aksi:
    lihat_folder   -> {"lokasi":"desktop"}
-   baca_file      -> {"lokasi":"documents\\catatan.txt"}
+   baca_file      -> {"lokasi":"documents\\\\catatan.txt"}
    baca_klip      -> {}
    ambil_layar    -> {}
-   tulis_file     -> {"lokasi":"desktop\\todo.txt","isi":"..."}
+   tulis_file     -> {"lokasi":"desktop\\\\todo.txt","isi":"..."}
    tulis_klip     -> {"isi":"teks yang disalin"}
    buka_aplikasi  -> {"target":"notepad"}
    jalankan_perintah -> {"perintah":"Get-ChildItem C:\\\\Users","alasan":"..."}

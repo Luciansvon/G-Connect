@@ -20,6 +20,8 @@ const ICON = 'icons/128.png';
 
 // busy = kunci atomik di memori sebelum await pertama; satu service worker = satu utas.
 let busy = false;
+// lock = transisi pending (tolak/kedaluwarsa/jeda/bersihkan) supaya tidak balapan.
+let lock = false;
 
 function normAllowlist(raw) {
   const out = {};
@@ -29,7 +31,22 @@ function normAllowlist(raw) {
 
 async function state() {
   const s = await chrome.storage.local.get(DEFAULTS);
-  return { ...DEFAULTS, ...s, allowlist: normAllowlist(s.allowlist) };
+  const out = { ...DEFAULTS, ...s, allowlist: normAllowlist(s.allowlist) };
+  // Setelah service worker restart, 'executing' tanpa busy berarti eksekusi terputus.
+  // Jangan ulang otomatis (efek samping mungkin sudah terjadi); tandai selesai-gagal.
+  if (!busy && out.pending?.state === 'executing') {
+    out.pending = {
+      ...out.pending,
+      state: 'done',
+      doneAt: Date.now(),
+      sent: out.pending.sent || { ok: false, error: 'Aksi terputus sebelum selesai.' },
+      result: { ok: false, error: 'Aksi terputus: service worker berhenti saat menjalankan aksi. Periksa hasilnya sebelum mengulang.' },
+      text: out.pending.text || '',
+    };
+    await chrome.storage.local.set({ pending: out.pending });
+    notify();
+  }
+  return out;
 }
 
 async function patch(obj) {
@@ -119,13 +136,19 @@ async function rejectPending(s, hasil) {
 }
 
 async function expirePending() {
-  const s = await state();
-  const p = s.pending;
-  if (!p || p.state !== 'pending') return;
-  await rejectPending(s, 'kedaluwarsa');
-  await patch({ pending: null });
-  clearNotif(NOTIF_PENDING);
-  notifyDesktop(NOTIF_EXPIRED, 'Gconnect — izin kedaluwarsa', 'Permintaan Gemini tidak dijawab dalam 5 menit.');
+  if (busy || lock) return;
+  lock = true;
+  try {
+    const s = await state();
+    const p = s.pending;
+    if (!p || p.state !== 'pending') return;
+    await rejectPending(s, 'kedaluwarsa');
+    await patch({ pending: null });
+    clearNotif(NOTIF_PENDING);
+    notifyDesktop(NOTIF_EXPIRED, 'Gconnect — izin kedaluwarsa', 'Permintaan Gemini tidak dijawab dalam 5 menit.');
+  } finally {
+    lock = false;
+  }
 }
 
 function allEligible(batch, allowlist) {
@@ -134,6 +157,7 @@ function allEligible(batch, allowlist) {
 
 async function executePending() {
   if (busy) return { ok: false, error: 'Aksi lain sedang dijalankan.' };
+  if (lock) return { ok: false, error: 'Aksi lain sedang diproses.' };
   busy = true;
   try {
     const s0 = await state();
@@ -141,6 +165,13 @@ async function executePending() {
     if (!p0) return { ok: false, error: 'Tidak ada aksi yang menunggu.' };
     if (p0.state === 'executing') return { ok: false, error: 'Aksi sedang dijalankan.' };
     if (p0.state !== 'pending') return { ok: false, error: 'Aksi sudah selesai.' };
+    if (p0.expiresAt && p0.expiresAt <= Date.now()) {
+      await rejectPending(s0, 'kedaluwarsa');
+      await patch({ pending: null });
+      clearNotif(NOTIF_PENDING);
+      notifyDesktop(NOTIF_EXPIRED, 'Gconnect — izin kedaluwarsa', 'Permintaan Gemini tidak dijawab dalam 5 menit.');
+      return { ok: false, error: 'Permintaan izin sudah kedaluwarsa.' };
+    }
 
     await patch({ pending: { ...p0, state: 'executing', startedAt: Date.now() } });
     chrome.alarms.clear(ALARM).catch(() => {});
@@ -230,49 +261,57 @@ async function executePending() {
 }
 
 async function handleActionsDetected(msg, sender) {
-  const s = await state();
-  if (s.paused) return { ok: false, paused: true };
-  const incoming = Array.isArray(msg.actions) ? msg.actions.slice(0, MAX_BATCH) : [];
-  if (!incoming.length) return { ok: false, error: 'Tidak ada aksi.' };
+  if (lock) return { ok: false, retry: true, reason: 'aksi lain sedang diproses' };
+  lock = true;
+  let auto = false;
+  try {
+    const s = await state();
+    if (s.paused) return { ok: false, paused: true };
+    const incoming = Array.isArray(msg.actions) ? msg.actions.slice(0, MAX_BATCH) : [];
+    if (!incoming.length) return { ok: false, error: 'Tidak ada aksi.' };
 
-  // Hash yang sudah antre/selesai dibuang (dedupe antar-tab / scan berulang).
-  const seenSet = new Set(s.seenHashes || []);
-  const fresh = incoming.filter((a) => a && typeof a.aksi === 'string' && !seenSet.has(a.hash));
-  if (!fresh.length) return { ok: true, duplicate: true };
+    // Hash yang sudah antre/selesai dibuang (dedupe antar-tab / scan berulang).
+    const seenSet = new Set(s.seenHashes || []);
+    const fresh = incoming.filter((a) => a && typeof a.aksi === 'string' && !seenSet.has(a.hash));
+    if (!fresh.length) return { ok: true, duplicate: true };
 
-  const active = s.pending && s.pending.state !== 'done' ? s.pending : null;
-  if (active) return { ok: false, retry: true, reason: 'masih ada aksi menunggu' };
+    const active = s.pending && s.pending.state !== 'done' ? s.pending : null;
+    if (active) return { ok: false, retry: true, reason: 'masih ada aksi menunggu' };
 
-  const now = Date.now();
-  const batch = fresh.map((a) => ({
-    aksi: a.aksi,
-    label: a.label || a.aksi,
-    risiko: a.risiko || 'tinggi',
-    ringkasan: a.ringkasan || '',
-    data: a.data && typeof a.data === 'object' ? a.data : {},
-    hash: a.hash || fnv(JSON.stringify(a)),
-  }));
-  const tabId = sender.tab?.id ?? null;
-  const pending = {
-    batch,
-    tabId,
-    at: now,
-    expiresAt: now + PENDING_TTL_MS,
-    state: 'pending',
-  };
-  const seenHashes = [...(s.seenHashes || []), ...batch.map((a) => a.hash)].slice(-100);
+    const now = Date.now();
+    const batch = fresh.map((a) => ({
+      aksi: a.aksi,
+      label: a.label || a.aksi,
+      risiko: a.risiko || 'tinggi',
+      ringkasan: a.ringkasan || '',
+      data: a.data && typeof a.data === 'object' ? a.data : {},
+      hash: a.hash || fnv(JSON.stringify(a)),
+    }));
+    const tabId = sender.tab?.id ?? null;
+    const pending = {
+      batch,
+      tabId,
+      at: now,
+      expiresAt: now + PENDING_TTL_MS,
+      state: 'pending',
+    };
+    const seenHashes = [...(s.seenHashes || []), ...batch.map((a) => a.hash)].slice(-100);
 
-  if (allEligible(batch, s.allowlist)) {
-    await patch({ pending, seenHashes });
-    const res = await executePending();
-    return { ok: res.ok !== false, auto: true, result: res.result, sent: res.sent, error: res.error };
+    if (allEligible(batch, s.allowlist)) {
+      await patch({ pending, seenHashes });
+      auto = true;
+    } else {
+      await patch({ pending, seenHashes });
+      scheduleExpiry(pending.expiresAt);
+      const titles = batch.map((a) => a.label).join(', ');
+      notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', titles);
+      return { ok: true, waiting: true };
+    }
+  } finally {
+    lock = false;
   }
-
-  await patch({ pending, seenHashes });
-  scheduleExpiry(pending.expiresAt);
-  const titles = batch.map((a) => a.label).join(', ');
-  notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', titles);
-  return { ok: true, waiting: true };
+  const res = await executePending();
+  return { ok: res.ok !== false, auto: true, result: res.result, sent: res.sent, error: res.error };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
@@ -290,15 +329,22 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           return respond(await executePending());
 
         case 'REJECT_PENDING': {
-          const s = await state();
-          if (!s.pending) return respond({ ok: false, error: 'Tidak ada aksi yang menunggu.' });
-          if (busy || s.pending.state === 'executing') return respond({ ok: false, error: 'Aksi sedang dijalankan, tidak bisa ditolak.' });
-          if (s.pending.state === 'done') return respond({ ok: false, error: 'Aksi sudah selesai.' });
-          chrome.alarms.clear(ALARM).catch(() => {});
-          clearNotif(NOTIF_PENDING);
-          await rejectPending(s, 'ditolak');
-          await patch({ pending: null });
-          return respond({ ok: true });
+          if (busy) return respond({ ok: false, error: 'Aksi sedang dijalankan, tidak bisa ditolak.' });
+          if (lock) return respond({ ok: false, error: 'Aksi lain sedang diproses.' });
+          lock = true;
+          try {
+            const s = await state();
+            if (!s.pending) return respond({ ok: false, error: 'Tidak ada aksi yang menunggu.' });
+            if (s.pending.state === 'executing') return respond({ ok: false, error: 'Aksi sedang dijalankan, tidak bisa ditolak.' });
+            if (s.pending.state === 'done') return respond({ ok: false, error: 'Aksi sudah selesai.' });
+            chrome.alarms.clear(ALARM).catch(() => {});
+            clearNotif(NOTIF_PENDING);
+            await rejectPending(s, 'ditolak');
+            await patch({ pending: null });
+            return respond({ ok: true });
+          } finally {
+            lock = false;
+          }
         }
 
         case 'SEND_AGAIN': {
@@ -312,12 +358,19 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         }
 
         case 'CLEAR_PENDING': {
-          const s = await state();
-          if (busy || s.pending?.state === 'executing') return respond({ ok: false, error: 'Aksi sedang dijalankan.' });
-          chrome.alarms.clear(ALARM).catch(() => {});
-          clearNotif(NOTIF_PENDING);
-          await patch({ pending: null });
-          return respond({ ok: true });
+          if (busy) return respond({ ok: false, error: 'Aksi sedang dijalankan.' });
+          if (lock) return respond({ ok: false, error: 'Aksi lain sedang diproses.' });
+          lock = true;
+          try {
+            const s = await state();
+            if (s.pending?.state === 'executing') return respond({ ok: false, error: 'Aksi sedang dijalankan.' });
+            chrome.alarms.clear(ALARM).catch(() => {});
+            clearNotif(NOTIF_PENDING);
+            await patch({ pending: null });
+            return respond({ ok: true });
+          } finally {
+            lock = false;
+          }
         }
 
         case 'BRIDGE_REQUEST':
@@ -325,7 +378,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 
         case 'GET_STATE': {
           const s = await state();
-          if (s.pending?.state === 'pending' && s.pending.expiresAt && s.pending.expiresAt <= Date.now()) {
+          if (!busy && !lock && s.pending?.state === 'pending' && s.pending.expiresAt && s.pending.expiresAt <= Date.now()) {
             await expirePending();
             return respond(await state());
           }
@@ -349,55 +402,72 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 
         case 'SET_PAUSED': {
           const paused = Boolean(msg.paused);
-          if (paused) {
+          if (!paused) {
+            await patch({ paused: false });
+            return respond({ ok: true, paused: false });
+          }
+          if (lock) return respond({ ok: false, error: 'Aksi lain sedang diproses.' });
+          lock = true;
+          let result;
+          try {
             const s = await state();
             if (s.pending?.state === 'pending' && !busy) {
               chrome.alarms.clear(ALARM).catch(() => {});
               clearNotif(NOTIF_PENDING);
               await rejectPending(s, 'ditolak');
               await patch({ pending: null, paused: true });
-              return respond({ ok: true, paused: true });
+            } else {
+              await patch({ paused: true });
             }
+            result = { ok: true, paused: true };
+          } finally {
+            lock = false;
           }
-          await patch({ paused });
-          return respond({ ok: true, paused });
+          return respond(result);
         }
 
         case 'MCP_LIST':
           return respond(await bridge('/mcp/servers'));
 
         case 'MCP_RUN': {
-          const s = await state();
-          if (s.paused) return respond({ ok: false, error: 'Gconnect sedang dijeda.' });
-          if (s.pending && s.pending.state !== 'done') return respond({ ok: false, error: 'Masih ada aksi yang menunggu.' });
-          const server = String(msg.server || '');
-          const tool = String(msg.tool || '');
-          if (!server || !tool) return respond({ ok: false, error: 'Pilih server dan tool dulu.' });
-          let args = {};
-          if (typeof msg.arguments === 'string' && msg.arguments.trim()) {
-            try {
-              args = JSON.parse(msg.arguments);
-            } catch {
-              return respond({ ok: false, error: 'Argumen harus JSON yang valid.' });
+          if (busy) return respond({ ok: false, error: 'Aksi lain sedang dijalankan.' });
+          if (lock) return respond({ ok: false, error: 'Aksi lain sedang diproses.' });
+          lock = true;
+          try {
+            const s = await state();
+            if (s.paused) return respond({ ok: false, error: 'Gconnect sedang dijeda.' });
+            if (s.pending && s.pending.state !== 'done') return respond({ ok: false, error: 'Masih ada aksi yang menunggu.' });
+            const server = String(msg.server || '');
+            const tool = String(msg.tool || '');
+            if (!server || !tool) return respond({ ok: false, error: 'Pilih server dan tool dulu.' });
+            let args = {};
+            if (typeof msg.arguments === 'string' && msg.arguments.trim()) {
+              try {
+                args = JSON.parse(msg.arguments);
+              } catch {
+                return respond({ ok: false, error: 'Argumen harus JSON yang valid.' });
+              }
+            } else if (msg.arguments && typeof msg.arguments === 'object') {
+              args = msg.arguments;
             }
-          } else if (msg.arguments && typeof msg.arguments === 'object') {
-            args = msg.arguments;
+            if (!args || typeof args !== 'object' || Array.isArray(args)) return respond({ ok: false, error: 'Argumen harus berupa objek JSON.' });
+            const now = Date.now();
+            const aksi = `mcp:${server}:${tool}`;
+            const pending = {
+              batch: [{ aksi, label: `MCP ${server}/${tool}`, risiko: 'sedang', ringkasan: '', data: args, hash: fnv(aksi) }],
+              mcp: { server, tool, arguments: args },
+              tabId: null,
+              at: now,
+              expiresAt: now + PENDING_TTL_MS,
+              state: 'pending',
+            };
+            await patch({ pending });
+            scheduleExpiry(pending.expiresAt);
+            notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', `MCP ${server}/${tool}`);
+            return respond({ ok: true, waiting: true });
+          } finally {
+            lock = false;
           }
-          if (!args || typeof args !== 'object' || Array.isArray(args)) return respond({ ok: false, error: 'Argumen harus berupa objek JSON.' });
-          const now = Date.now();
-          const aksi = `mcp:${server}:${tool}`;
-          const pending = {
-            batch: [{ aksi, label: `MCP ${server}/${tool}`, risiko: 'sedang', ringkasan: '', data: args, hash: fnv(aksi) }],
-            mcp: { server, tool, arguments: args },
-            tabId: null,
-            at: now,
-            expiresAt: now + PENDING_TTL_MS,
-            state: 'pending',
-          };
-          await patch({ pending });
-          scheduleExpiry(pending.expiresAt);
-          notifyDesktop(NOTIF_PENDING, 'Gconnect — menunggu izin', `MCP ${server}/${tool}`);
-          return respond({ ok: true, waiting: true });
         }
 
         case 'CHECK_TAB': {

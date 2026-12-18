@@ -164,6 +164,68 @@ try {
   st = await send({ type: 'GET_STATE' });
   const hist = await fetch(`http://127.0.0.1:${port}/history`, { headers: { 'x-bridge-token': token } }).then((r) => r.json());
   check('pending kedaluwarsa dihapus dan tercatat', st.pending === null && hist.items.some((i) => i.hasil === 'kedaluwarsa'));
+
+  // 12. sisa 'executing' setelah service worker restart tidak mengunci selamanya
+  store.pending = {
+    batch: [action('tulis_klip', { isi: 'stale' }, 'h-stale')],
+    tabId: 1,
+    at: Date.now() - 1000,
+    expiresAt: Date.now() + 60000,
+    state: 'executing',
+    startedAt: Date.now() - 1000,
+  };
+  st = await send({ type: 'GET_STATE' });
+  const freshAfterStale = await send({ type: 'ACTIONS_DETECTED', actions: [action('tulis_klip', { isi: 'baru' }, 'h-baru')] });
+  const cleared = await send({ type: 'CLEAR_PENDING' });
+  check('pending executing basi pulih setelah SW restart',
+    st.pending?.state === 'done' && st.pending?.result?.ok === false && freshAfterStale.waiting === true && cleared.ok === true,
+    JSON.stringify({ state: st.pending?.state, freshAfterStale, cleared }));
+
+  // 13. dua REJECT_PENDING bersamaan hanya menghasilkan satu log ditolak
+  const markerReject = `b4-${Date.now()}`;
+  await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('tulis_klip', { isi: 'r' }, 'h-rej-race'), ringkasan: markerReject }] });
+  const rejRace = await Promise.all([send({ type: 'REJECT_PENDING' }), send({ type: 'REJECT_PENDING' })]);
+  const histRej = await fetch(`http://127.0.0.1:${port}/history`, { headers: { 'x-bridge-token': token } }).then((r) => r.json());
+  const rejLogs = histRej.items.filter((i) => i.ringkasan === markerReject && i.hasil === 'ditolak').length;
+  check('dua REJECT_PENDING bersamaan hanya satu log',
+    rejRace.filter((r) => r.ok).length === 1 && rejLogs === 1,
+    JSON.stringify({ replies: rejRace.map((r) => r.ok), rejLogs }));
+
+  // 14. EXECUTE_PENDING bersamaan kedaluwarsa tidak boleh menjalankan aksi
+  const markerExp = `b3-${Date.now()}`;
+  const expTarget = path.join(tmp, 'expired.txt');
+  await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('tulis_file', { lokasi: expTarget, isi: 'no' }, 'h-exp-race'), ringkasan: markerExp }] });
+  store.pending.expiresAt = Date.now() - 1000;
+  const [execRes] = await Promise.all([send({ type: 'EXECUTE_PENDING' }), send({ type: 'GET_STATE' })]);
+  st = await send({ type: 'GET_STATE' });
+  const fileWritten = await fs.stat(expTarget).then(() => true).catch(() => false);
+  const histExp = await fetch(`http://127.0.0.1:${port}/history`, { headers: { 'x-bridge-token': token } }).then((r) => r.json());
+  const expLogs = histExp.items.filter((i) => i.ringkasan === markerExp && i.hasil === 'kedaluwarsa').length;
+  check('EXECUTE bersamaan kedaluwarsa tidak menjalankan aksi',
+    execRes.ok === false && !fileWritten && expLogs === 1 && st.pending === null,
+    JSON.stringify({ execOk: execRes.ok, fileWritten, expLogs, pending: st.pending?.state }));
+
+  // 15. GET_STATE dan alarm paralel pada pending kedaluwarsa hanya satu log
+  const markerExp2 = `b2-${Date.now()}`;
+  await send({ type: 'ACTIONS_DETECTED', actions: [{ ...action('tulis_klip', { isi: 'e' }, 'h-exp2'), ringkasan: markerExp2 }] });
+  store.pending.expiresAt = Date.now() - 1000;
+  await Promise.all([
+    send({ type: 'GET_STATE' }),
+    send({ type: 'GET_STATE' }),
+    listeners.alarm[0] ? listeners.alarm[0]({ name: 'gconnect-expiry' }) : null,
+  ]);
+  const countExp2 = async () => {
+    const h = await fetch(`http://127.0.0.1:${port}/history`, { headers: { 'x-bridge-token': token } }).then((r) => r.json());
+    return h.items.filter((i) => i.ringkasan === markerExp2 && i.hasil === 'kedaluwarsa').length;
+  };
+  let exp2Logs = 0;
+  for (let i = 0; i < 40 && exp2Logs === 0; i++) {
+    await new Promise((r) => setTimeout(r, 25));
+    exp2Logs = await countExp2();
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  exp2Logs = await countExp2();
+  check('GET_STATE/alarm paralel pada kedaluwarsa hanya satu log', exp2Logs === 1, `logs=${exp2Logs}`);
 } finally {
   await bridge.close();
   await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});

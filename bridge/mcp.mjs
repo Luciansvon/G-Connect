@@ -10,6 +10,16 @@ const TIMEOUT_MS = 60_000;
 
 const activeClients = new Set();
 
+// shell:true di Windows menggabungkan command+args tanpa kutip, jadi path berspasi pecah.
+// shortcut: hanya kutip ganda sederhana; arg dengan tanda kutip ganda literal belum didukung.
+export function buildWindowsSpawnLine(command, args = []) {
+  const q = (s) => {
+    const str = String(s);
+    return /^[A-Za-z0-9_./:\\-]+$/.test(str) ? str : `"${str.replace(/"/g, '\\"')}"`;
+  };
+  return [command, ...args].map(q).join(' ');
+}
+
 export function closeAll() {
   for (const client of [...activeClients]) client.close();
 }
@@ -26,14 +36,18 @@ class McpClient {
   }
 
   async start() {
-    this.child = spawn(this.config.command, this.config.args || [], {
+    const isWin = process.platform === 'win32';
+    const opts = {
       cwd: this.config.cwd || undefined,
       env: { ...process.env, ...(this.config.env || {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       // Di Windows, shell:true membuat "npx"/"node" teresolvi lewat PATH (.cmd/.exe).
-      shell: process.platform === 'win32',
-    });
+      shell: isWin,
+    };
+    this.child = isWin
+      ? spawn(buildWindowsSpawnLine(this.config.command, this.config.args || []), [], opts)
+      : spawn(this.config.command, this.config.args || [], opts);
     activeClients.add(this);
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', (chunk) => {

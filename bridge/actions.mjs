@@ -1,6 +1,6 @@
 // Aksi lokal yang dipanggil browser extension lewat bridge.
 import { promises as fs, realpathSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,6 +122,28 @@ function checkCommand(perintah) {
 const cap = (s, n) => (s.length > n ? `${s.slice(0, n)}\n...[dipotong, total ${s.length} char]` : s);
 const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
+// Data besar (clipboard) lewat stdin: argumen Windows dibatasi ~32 KB.
+function runPsStdin(script, input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-Command', script], {
+      cwd: PS_OPTS.cwd, windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    let err = '';
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); reject(new Error('timeout 30 detik')); }, PS_OPTS.timeout);
+    child.stdin.on('error', () => {});
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (timedOut) return;
+      if (code === 0) resolve();
+      else reject(new Error(err.trim() || `powershell keluar (code ${code})`));
+    });
+    child.stdin.end(input);
+  });
+}
+
 export async function executeAction(payload = {}) {
   const aksi = payload?.aksi;
   const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
@@ -191,6 +213,7 @@ export async function executeAction(payload = {}) {
 
     case 'ambil_layar': {
       const folder = data.folder ? resolvePath(data.folder) : path.join(os.homedir(), 'Pictures', 'Gconnect');
+      assertWritable(folder);
       await fs.mkdir(folder, { recursive: true });
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
       const file = path.join(folder, `layar-${stamp}.png`);
@@ -247,9 +270,9 @@ export async function executeAction(payload = {}) {
       if (typeof data.isi !== 'string') throw new Error('isi wajib berupa string');
       if (data.isi.length > 100_000) throw new Error('isi clipboard terlalu panjang (maks 100.000 char)');
       const b64 = Buffer.from(data.isi, 'utf8').toString('base64');
-      const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`;
+      const script = '$b=[Console]::In.ReadToEnd(); Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)))';
       try {
-        await run('powershell.exe', ['-NoProfile', '-Command', script], PS_OPTS);
+        await runPsStdin(script, b64);
       } catch (e) {
         throw new Error(`gagal menulis clipboard: ${String(e.stderr || e.message).trim()}`);
       }

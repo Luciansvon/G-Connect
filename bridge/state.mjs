@@ -26,16 +26,27 @@ async function readJson(file, fallback) {
 
 let cachedToken = null;
 
+// Semua tulis lewat satu antrean: di Windows dua rename ke file .tmp yang sama balapan (EPERM/ENOENT).
+let writeQueue = Promise.resolve();
+function serial(fn) {
+  const run = writeQueue.then(fn, fn);
+  writeQueue = run.catch(() => {});
+  return run;
+}
+
 export async function getToken() {
   if (cachedToken) return cachedToken;
-  const state = await readJson(STATE_FILE, {});
-  if (state && typeof state.token === 'string' && state.token) {
-    cachedToken = state.token;
+  return serial(async () => {
+    if (cachedToken) return cachedToken;
+    const state = await readJson(STATE_FILE, {});
+    if (state && typeof state.token === 'string' && state.token) {
+      cachedToken = state.token;
+      return cachedToken;
+    }
+    cachedToken = randomBytes(24).toString('hex');
+    await atomicWrite(STATE_FILE, `${JSON.stringify({ token: cachedToken }, null, 2)}\n`);
     return cachedToken;
-  }
-  cachedToken = randomBytes(24).toString('hex');
-  await atomicWrite(STATE_FILE, `${JSON.stringify({ token: cachedToken }, null, 2)}\n`);
-  return cachedToken;
+  });
 }
 
 export async function getHistory() {
@@ -44,7 +55,9 @@ export async function getHistory() {
 }
 
 export async function addHistory(entry) {
-  const items = await getHistory();
-  items.unshift({ waktu: new Date().toISOString(), ...entry });
-  await atomicWrite(HISTORY_FILE, `${JSON.stringify(items.slice(0, MAX_HISTORY), null, 2)}\n`);
+  return serial(async () => {
+    const items = await getHistory();
+    items.unshift({ waktu: new Date().toISOString(), ...entry });
+    await atomicWrite(HISTORY_FILE, `${JSON.stringify(items.slice(0, MAX_HISTORY), null, 2)}\n`);
+  });
 }

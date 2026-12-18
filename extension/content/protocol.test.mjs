@@ -62,5 +62,15 @@ check('aturan memuat bentuk blok', P.rules().includes('```gemini-pc'), true);
 check('aturan menyebut batch', /1 sampai 3 blok/.test(P.rules()), true);
 check('aturan memakai nama Gconnect', P.rules().includes('Gconnect') && !P.rules().includes('Gemini on Duty'), true);
 
+const contohBaris = P.rules().split('\n').filter((l) => /-> \{/.test(l));
+const contohValid = contohBaris.map((l) => {
+  try { JSON.parse(l.slice(l.indexOf('{'))); return true; } catch { return false; }
+});
+check('semua contoh JSON di aturan valid', contohValid.every(Boolean), true);
+const bacaBaris = contohBaris.find((l) => l.includes('baca_file')) || '';
+let bacaLokasi = null;
+try { bacaLokasi = JSON.parse(bacaBaris.slice(bacaBaris.indexOf('{'))).lokasi; } catch { /* invalid */ }
+check('contoh baca_file memakai backslash benar', bacaLokasi, 'documents\\catatan.txt');
+
 console.log(`\n${pass} lulus, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
