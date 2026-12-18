@@ -14,6 +14,53 @@ const check = (nama, benar, detail = '') => {
   else { fail++; console.log(`FAIL  ${nama}${detail ? ` — ${detail}` : ''}`); }
 };
 
+// PowerShell 5.1 membaca file tanpa BOM sebagai ANSI; non-ASCII di skrip atau
+// blok kode panduan bisa memutus string. Semua skrip Windows & contoh di panduan wajib ASCII.
+const ROOT = path.resolve(DIR, '..');
+async function findFiles(dir, re) {
+  const out = [];
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await findFiles(full, re)));
+    else if (re.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+const hasNonAscii = (text) => [...text].some((ch) => ch.codePointAt(0) > 127);
+const scriptFiles = await findFiles(ROOT, /\.(ps1|cmd|bat)$/i);
+const badScripts = [];
+for (const file of scriptFiles) {
+  if (hasNonAscii((await fs.readFile(file, 'utf8')))) badScripts.push(path.relative(ROOT, file));
+}
+check('skrip Windows (.ps1/.cmd/.bat) ASCII-only untuk PowerShell 5.1',
+  badScripts.length === 0, badScripts.join(', ') || `${scriptFiles.length} file`);
+
+const mdFiles = await findFiles(ROOT, /\.md$/i);
+const badFences = [];
+for (const file of mdFiles) {
+  const lines = (await fs.readFile(file, 'utf8')).split(/\r?\n/);
+  let lang = null;
+  let startLine = 0;
+  let buf = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*```(\S*)/);
+    if (m) {
+      if (lang === null) { lang = m[1] || ''; startLine = i + 1; buf = []; }
+      else {
+        if (/^(powershell|pwsh|ps1|cmd|bat)$/i.test(lang) && hasNonAscii(buf.join('\n'))) {
+          badFences.push(`${path.relative(ROOT, file)}:${startLine}`);
+        }
+        lang = null;
+      }
+    } else if (lang !== null) {
+      buf.push(lines[i]);
+    }
+  }
+}
+check('blok kode PowerShell/CMD di panduan ASCII-only',
+  badFences.length === 0, badFences.join(', ') || `${mdFiles.length} file`);
+
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-selftest-'));
 const token = await getToken();
 const bridge = await createBridgeServer();

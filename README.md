@@ -16,6 +16,7 @@ Gemini web tidak bisa memanggil `localhost` sendiri. Jadi ada dua bagian:
    ```
 
    Token tercetak di terminal (juga tersimpan di `bridge/state.json`, jangan dibagikan).
+   Jalankan dari folder proyek; jangan tempel isi `start.ps1` ke terminal (kalau ditempel, `$PSScriptRoot` kosong dan `bridge\server.mjs` tidak ditemukan). Skrip di repo ini sengaja ASCII-only agar aman di Windows PowerShell 5.1.
 
 2. Muat extension:
    - buka `edge://extensions` (atau `chrome://extensions`)
@@ -79,6 +80,11 @@ node bridge\selftest.mjs
 node extension\content\protocol.test.mjs
 node extension\test\background.test.mjs
 ```
+
+## Kalau `start.ps1` gagal
+
+- Error `Cannot find module ...\bridge\server.mjs`: pastikan perintah dijalankan dari folder proyek (`Set-Location C:\Users\shint\Projects\Connector-Gemini` lalu `.\start.ps1`), bukan menempel isi skrip.
+- Error `The string is missing the terminator` atau muncul karakter aneh seperti `â€”`: file `.ps1` tersimpan non-ASCII dan dibaca Windows PowerShell 5.1 sebagai ANSI. Simpan ulang sebagai ASCII/UTF-8 dengan BOM. Semua skrip `.ps1/.cmd/.bat` dan blok kode PowerShell di panduan dijaga ASCII-only oleh `node bridge\selftest.mjs`.
 
 ## Kalau Gemini ubah tampilan
 
