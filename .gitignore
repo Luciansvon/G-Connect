@@ -1,0 +1,9 @@
+# Rahasia lokal — jangan pernah di-commit
+bridge/state.json
+bridge/history.json
+bridge/mcp-servers.json
+bridge/error.log
+preview/
+
+node_modules/
+*.log

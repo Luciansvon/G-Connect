@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">Gemini on Duty</div>
+      <div id="status" class="pill">memuat…</div>
+    </header>
+
+    <main>
+      <section id="setup">
+        <div class="row">
+          <label for="token">Kode pasangan</label>
+          <button id="toggle-token" class="ghost" type="button">lihat</button>
+        </div>
+        <input id="token" type="password" placeholder="dari start.ps1" autocomplete="off" />
+        <div class="row">
+          <label for="port">Port</label>
+          <input id="port" type="number" class="short" min="1024" max="65535" />
+        </div>
+        <div class="row actions">
+          <button id="save" class="primary">Simpan</button>
+          <button id="test">Tes koneksi</button>
+        </div>
+      </section>
+
+      <section id="adapter-box" class="card muted">
+        <div class="card-title">Kesiapan halaman Gemini</div>
+        <div id="adapter"></div>
+      </section>
+
+      <section id="pending-box" class="card hidden">
+        <div class="card-title">
+          <span id="pending-label"></span>
+          <span id="pending-risk" class="pill"></span>
+        </div>
+        <p id="pending-summary" class="summary"></p>
+        <pre id="pending-data" class="data"></pre>
+        <div class="row actions">
+          <button id="allow" class="primary">Izinkan</button>
+          <button id="reject" class="danger">Tolak</button>
+        </div>
+        <label class="check">
+          <input id="always" type="checkbox" />
+          <span>Selalu izinkan selama sesi ini</span>
+        </label>
+      </section>
+
+      <section id="result-box" class="card hidden">
+        <div class="card-title">Hasil</div>
+        <pre id="result" class="data"></pre>
+        <div class="row actions">
+          <button id="resend">Kirim ulang</button>
+          <button id="copy-result">Salin</button>
+          <button id="clear" class="ghost">Tutup</button>
+        </div>
+        <p id="send-note" class="note"></p>
+      </section>
+
+      <section id="primer-box" class="card muted">
+        <div class="card-title">Aturan untuk Gemini</div>
+        <p class="note">Tempel sekali di awal chat baru, atau kirim otomatis lewat tombol.</p>
+        <div class="row actions">
+          <button id="send-primer">Kirim ke chat</button>
+          <button id="copy-primer" class="ghost">Salin</button>
+        </div>
+      </section>
+
+      <section id="history-box" class="card muted">
+        <div class="card-title">Riwayat</div>
+        <div id="history" class="list"></div>
+      </section>
+    </main>
+
+    <script src="../content/protocol.js"></script>
+    <script src="panel.js"></script>
+  </body>
+</html>

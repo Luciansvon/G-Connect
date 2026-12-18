@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini on Duty",
+  "version": "0.4.0",
+  "description": "Hubungkan Gemini Web ke PC Windows dengan kartu persetujuan.",
+  "permissions": ["sidePanel", "storage", "tabs"],
+  "host_permissions": ["http://127.0.0.1/*", "https://gemini.google.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["content/protocol.js", "content/adapter.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "side_panel": { "default_path": "panel/panel.html" },
+  "action": { "default_title": "Gemini on Duty" }
+}
