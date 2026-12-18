@@ -1,6 +1,6 @@
 // Lapisan DOM: menemukan blok aksi di balasan Gemini dan mengirim hasil balik.
 (() => {
-  const P = globalThis.GeminiDuty;
+  const P = globalThis.Gconnect;
   if (!P) return;
 
   const SELECTORS = {
@@ -33,8 +33,9 @@
     userBlock: 'user-query, .user-query-text, .query-text, .query-content',
   };
 
-  const SEEN_KEY = 'god:seen';
+  const SEEN_KEY = 'gconnect:seen';
   const seen = new Set(JSON.parse(sessionStorage.getItem(SEEN_KEY) || '[]'));
+  const inFlight = new Set();
   let lastScan = 0;
   let timer = null;
 
@@ -80,6 +81,7 @@
 
   function candidates() {
     const found = [];
+    const hashes = new Set();
     const roots = [];
     for (const sel of SELECTORS.containers) {
       const nodes = document.querySelectorAll(sel);
@@ -87,6 +89,11 @@
     }
     if (!roots.length) roots.push(document.body);
 
+    const add = (parsed) => {
+      if (hashes.has(parsed.hash)) return;
+      hashes.add(parsed.hash);
+      found.push(parsed);
+    };
     const seenNodes = new Set();
     for (const root of roots) {
       if (seenNodes.has(root)) continue;
@@ -95,26 +102,34 @@
       for (const code of root.querySelectorAll(SELECTORS.code.join(', '))) {
         if (code.closest(SELECTORS.userBlock)) continue;
         const parsed = P.parseBlock(code.textContent || '');
-        if (parsed) found.push(parsed);
+        if (parsed) add(parsed);
       }
 
       // Fallback: fence yang tidak ter-render sebagai <code>.
-      for (const parsed of P.extractFromText(root.textContent || '')) found.push(parsed);
+      for (const parsed of P.extractFromText(root.textContent || '')) add(parsed);
     }
     return found;
   }
 
-  function scan() {
+  async function scan() {
     if (streaming()) return;
     const now = Date.now();
     if (now - lastScan < 400) return;
     lastScan = now;
 
-    for (const action of candidates()) {
-      if (!markSeen(action.hash)) continue;
-      chrome.runtime
-        .sendMessage({ type: 'ACTION_DETECTED', action })
-        .catch(() => {});
+    const fresh = candidates().filter((a) => !seen.has(a.hash) && !inFlight.has(a.hash));
+    if (!fresh.length) return;
+    const batch = fresh.slice(0, P.MAX_BATCH);
+    for (const a of batch) inFlight.add(a.hash);
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'ACTIONS_DETECTED', actions: batch });
+      // Tandai seen hanya bila background menerima (baru, duplikat, atau menunggu izin).
+      // Saat paused/retry/gagal, hash tidak ditandai supaya scan berikutnya mengirim ulang.
+      if (res && res.ok) for (const a of batch) markSeen(a.hash);
+    } catch {
+      /* service worker sedang mati: coba lagi di scan berikutnya */
+    } finally {
+      for (const a of batch) inFlight.delete(a.hash);
     }
   }
 

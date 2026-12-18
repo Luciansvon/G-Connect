@@ -1,5 +1,5 @@
-// Lima aksi lokal yang dipanggil browser extension lewat bridge.
-import { promises as fs } from 'node:fs';
+// Aksi lokal yang dipanggil browser extension lewat bridge.
+import { promises as fs, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
@@ -13,6 +13,7 @@ const MAX_LIST = 200;
 const MAX_READ_BYTES = 1024 * 1024;
 const MAX_READ_CHARS = 12000;
 const MAX_SHELL_CHARS = 8000;
+const MAX_CLIP_CHARS = 8000;
 const PS_OPTS = { timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true, cwd: os.homedir() };
 
 export function getSpecialFolders() {
@@ -37,6 +38,8 @@ export function getSpecialFolders() {
 export function resolvePath(input) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('lokasi wajib diisi');
   const raw = input.trim();
+  // Prefix device Windows melewati normalisasi path dan bisa menembus folder privat.
+  if (/^\\\\[?.]\\/.test(raw)) throw new Error('prefix \\\\?\\ / \\\\.\\ tidak diizinkan');
   const clean = raw.replace(/[\\/]+$/, '');
   const folders = getSpecialFolders();
   if (folders[clean.toLowerCase()]) return path.resolve(folders[clean.toLowerCase()]);
@@ -48,9 +51,28 @@ export function resolvePath(input) {
   return path.resolve(raw);
 }
 
+// realpath untuk path yang mungkin belum ada: resolusikan leluhur terdekat yang ada,
+// lalu tempelkan sisa segmen. Ini mengalahkan 8.3 short name, junction, dan symlink.
+function realLoose(p) {
+  const abs = path.resolve(p);
+  const tail = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = realpathSync.native(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function inside(target, root) {
-  const t = path.resolve(target).toLowerCase();
-  const r = path.resolve(root).toLowerCase();
+  const t = realLoose(target).toLowerCase();
+  const r = realLoose(root).toLowerCase();
   return t === r || t.startsWith(`${r}${path.sep}`);
 }
 
@@ -98,6 +120,7 @@ function checkCommand(perintah) {
 }
 
 const cap = (s, n) => (s.length > n ? `${s.slice(0, n)}\n...[dipotong, total ${s.length} char]` : s);
+const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 export async function executeAction(payload = {}) {
   const aksi = payload?.aksi;
@@ -106,6 +129,7 @@ export async function executeAction(payload = {}) {
   switch (aksi) {
     case 'lihat_folder': {
       const p = resolvePath(data.lokasi);
+      assertReadable(p);
       const entries = await fs.readdir(p, { withFileTypes: true });
       const items = await Promise.all(entries.slice(0, MAX_LIST).map(async (e) => {
         if (e.isDirectory()) return `[Folder] ${e.name}`;
@@ -163,6 +187,74 @@ export async function executeAction(payload = {}) {
         const detail = cap([e.stdout, e.stderr].filter(Boolean).join('\n').trim(), MAX_SHELL_CHARS);
         throw new Error(`perintah gagal: ${detail || e.message}`);
       }
+    }
+
+    case 'ambil_layar': {
+      const folder = data.folder ? resolvePath(data.folder) : path.join(os.homedir(), 'Pictures', 'Gconnect');
+      await fs.mkdir(folder, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+      const file = path.join(folder, `layar-${stamp}.png`);
+      const script = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        'Add-Type -AssemblyName System.Drawing',
+        '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen',
+        '$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height',
+        '$g = [System.Drawing.Graphics]::FromImage($bmp)',
+        '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)',
+        `$bmp.Save(${psQuote(file)}, [System.Drawing.Imaging.ImageFormat]::Png)`,
+        'try { [System.Windows.Forms.Clipboard]::SetImage($bmp) } catch { }',
+        '$g.Dispose()',
+        '$bmp.Dispose()',
+        'Write-Output "$($b.Width) $($b.Height)"',
+      ].join('; ');
+      let width = 0;
+      let height = 0;
+      try {
+        const { stdout } = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', script], PS_OPTS);
+        const m = String(stdout).trim().match(/^(\d+)\s+(\d+)/);
+        if (m) { width = Number(m[1]); height = Number(m[2]); }
+      } catch (e) {
+        throw new Error(`gagal mengambil layar: ${String(e.stderr || e.message).trim()}`);
+      }
+      const st = await fs.stat(file);
+      return {
+        ringkasanHasil: `Layar disimpan: ${file} (${width}x${height}, ${st.size} B). Gambar juga disalin ke clipboard.`,
+        path: file,
+        lebar: width,
+        tinggi: height,
+        ukuran: st.size,
+      };
+    }
+
+    case 'baca_klip': {
+      let stdout;
+      try {
+        ({ stdout } = await run('powershell.exe', [
+          '-NoProfile',
+          '-Command',
+          '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw',
+        ], PS_OPTS));
+      } catch (e) {
+        throw new Error(`gagal membaca clipboard: ${String(e.stderr || e.message).trim()}`);
+      }
+      const penuh = String(stdout ?? '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+      if (!penuh.trim()) throw new Error('clipboard kosong atau bukan berisi teks');
+      const isi = penuh.slice(0, MAX_CLIP_CHARS);
+      return { ringkasanHasil: isi, isi, terpotong: penuh.length > MAX_CLIP_CHARS };
+    }
+
+    case 'tulis_klip': {
+      if (typeof data.isi !== 'string') throw new Error('isi wajib berupa string');
+      if (data.isi.length > 100_000) throw new Error('isi clipboard terlalu panjang (maks 100.000 char)');
+      const b64 = Buffer.from(data.isi, 'utf8').toString('base64');
+      const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`;
+      try {
+        await run('powershell.exe', ['-NoProfile', '-Command', script], PS_OPTS);
+      } catch (e) {
+        throw new Error(`gagal menulis clipboard: ${String(e.stderr || e.message).trim()}`);
+      }
+      const ringkasanHasil = data.isi.length > 200 ? `OK, ${data.isi.length} char ditulis ke clipboard` : `OK, clipboard diisi: ${data.isi}`;
+      return { ringkasanHasil, panjang: data.isi.length };
     }
 
     default:

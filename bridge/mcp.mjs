@@ -100,7 +100,7 @@ class McpClient {
     const res = await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'gemini-on-duty-bridge', version: '0.4.0' },
+      clientInfo: { name: 'gconnect-bridge', version: '0.5.0' },
     });
     if (res.error) throw new Error(res.error.message || 'initialize gagal');
     this.notify('notifications/initialized', {});

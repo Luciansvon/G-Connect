@@ -1,4 +1,4 @@
-// Gemini on Duty v0.4 — bridge HTTP lokal (127.0.0.1 saja, tanpa dependency npm).
+// Gconnect v0.5.0 — bridge HTTP lokal (127.0.0.1 saja, tanpa dependency npm).
 import { createServer } from 'node:http';
 import net from 'node:net';
 import { promises as fs } from 'node:fs';
@@ -60,6 +60,8 @@ async function readBody(req) {
 
 export async function createBridgeServer() {
   const token = await getToken();
+  // Idempotency: requestId yang sama memutar ulang hasil tanpa menjalankan aksi lagi.
+  const done = new Map();
   const server = createServer(async (req, res) => {
     const ctx = { route: `${req.method || 'GET'} ${pathnameOf(req)}`, aksi: '-' };
     const send = (code, obj) => {
@@ -88,7 +90,7 @@ export async function createBridgeServer() {
       ctx.route = `${method} ${route}`;
 
       if (method === 'GET' && route === '/status') {
-        return send(200, { ok: true, aktif: true, versi: '0.4.0', port: server.address()?.port });
+        return send(200, { ok: true, aktif: true, nama: 'Gconnect', versi: '0.5.0', port: server.address()?.port });
       }
 
       if (method === 'GET' && route === '/history') {
@@ -101,14 +103,25 @@ export async function createBridgeServer() {
         const msg = body.value || {};
         ctx.aksi = typeof msg.aksi === 'string' ? msg.aksi : '-';
         if (msg.disetujui !== true) return send(403, { ok: false, error: 'aksi belum disetujui' });
+        const rid = typeof msg.requestId === 'string' && msg.requestId ? msg.requestId : null;
+        if (rid && done.has(rid)) return send(done.get(rid).code, done.get(rid).body);
+        let code;
+        let out;
         try {
           const result = await executeAction({ aksi: msg.aksi, data: msg.data });
           await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'ok' });
-          return send(200, { ok: true, ...result });
+          code = 200;
+          out = { ok: true, ...result };
         } catch (e) {
           await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'gagal', error: e.message });
-          return send(400, { ok: false, error: e.message });
+          code = 400;
+          out = { ok: false, error: e.message };
         }
+        if (rid) {
+          done.set(rid, { code, body: out });
+          if (done.size > 100) done.delete(done.keys().next().value);
+        }
+        return send(code, out);
       }
 
       if (method === 'POST' && route === '/reject') {
@@ -116,7 +129,8 @@ export async function createBridgeServer() {
         if (body.error) return send(body.code, { ok: false, error: body.error });
         const msg = body.value || {};
         ctx.aksi = typeof msg.aksi === 'string' ? msg.aksi : '-';
-        await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil: 'ditolak' });
+        const hasil = msg.hasil === 'kedaluwarsa' ? 'kedaluwarsa' : 'ditolak';
+        await addHistory({ route, aksi: msg.aksi, ringkasan: msg.ringkasan || '', risiko: msg.risiko || '', hasil });
         return send(200, { ok: true });
       }
 
@@ -192,7 +206,7 @@ async function main() {
     if (!(await portFree(port))) continue;
     try {
       const used = await bridge.listen(port);
-      console.log(`\n  Gemini on Duty bridge v0.4.0 — http://127.0.0.1:${used}`);
+      console.log(`\n  Gconnect bridge v0.5.0 — http://127.0.0.1:${used}`);
       console.log(`  Token: ${bridge.token}`);
       console.log('  Ctrl+C untuk stop.\n');
       const stop = () => { closeAll(); bridge.close().finally(() => process.exit(0)); };

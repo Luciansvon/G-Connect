@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "Gemini on Duty",
-  "version": "0.4.0",
+  "name": "Gconnect",
+  "version": "0.5.0",
   "description": "Hubungkan Gemini Web ke PC Windows dengan kartu persetujuan.",
-  "permissions": ["sidePanel", "storage", "tabs"],
+  "permissions": ["sidePanel", "storage", "tabs", "alarms", "notifications"],
   "host_permissions": ["http://127.0.0.1/*", "https://gemini.google.com/*"],
   "background": { "service_worker": "background.js" },
+  "icons": { "128": "icons/128.png" },
   "content_scripts": [
     {
       "matches": ["https://gemini.google.com/*"],
@@ -14,5 +15,5 @@
     }
   ],
   "side_panel": { "default_path": "panel/panel.html" },
-  "action": { "default_title": "Gemini on Duty" }
+  "action": { "default_title": "Gconnect", "default_icon": { "128": "icons/128.png" } }
 }

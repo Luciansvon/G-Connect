@@ -1,13 +1,20 @@
 // Satu-satunya sumber kebenaran untuk format blok aksi.
 // Dipakai content script dan panel supaya format tidak pernah berbeda.
-globalThis.GeminiDuty = (() => {
+globalThis.Gconnect = (() => {
   const ACTIONS = {
     lihat_folder: { risiko: 'rendah', label: 'Lihat folder' },
     baca_file: { risiko: 'rendah', label: 'Baca file' },
+    baca_klip: { risiko: 'sedang', label: 'Baca clipboard' },
+    ambil_layar: { risiko: 'rendah', label: 'Ambil layar' },
     tulis_file: { risiko: 'sedang', label: 'Tulis file' },
+    tulis_klip: { risiko: 'sedang', label: 'Tulis clipboard' },
     buka_aplikasi: { risiko: 'sedang', label: 'Buka aplikasi' },
     jalankan_perintah: { risiko: 'tinggi', label: 'Jalankan perintah' },
   };
+
+  // Hanya aksi baca yang boleh di-awetkan. Aksi tulis/eksekusi tidak pernah eligible.
+  const PERMANENT_OK = ['lihat_folder', 'baca_file', 'baca_klip', 'ambil_layar'];
+  const MAX_BATCH = 5;
 
   // Ambil objek JSON pertama yang seimbang kurung kurawalnya.
   function sliceJson(text) {
@@ -44,10 +51,11 @@ globalThis.GeminiDuty = (() => {
     if (!obj || typeof obj.aksi !== 'string') return null;
     const meta = ACTIONS[obj.aksi];
     if (!meta) return null;
+    // risiko & label SELALU dari tabel lokal; field risiko dari Gemini diabaikan.
     return {
       aksi: obj.aksi,
       label: meta.label,
-      risiko: obj.risiko || meta.risiko,
+      risiko: meta.risiko,
       ringkasan: typeof obj.ringkasan === 'string' ? obj.ringkasan : '',
       data: obj.data && typeof obj.data === 'object' ? obj.data : {},
       raw: json,
@@ -77,33 +85,36 @@ globalThis.GeminiDuty = (() => {
     return (h >>> 0).toString(16);
   }
 
-  function rules(lang = 'id') {
+  function rules() {
     const daftar = Object.entries(ACTIONS)
       .map(([k, v]) => `- ${k} (risiko ${v.risiko}): ${v.label}`)
       .join('\n');
-    return `[Gemini on Duty - Aturan Komputer Windows]
+    return `[Gconnect - Aturan Komputer Windows]
 
-Kamu terhubung ke PC Windows pengguna lewat ekstensi Gemini on Duty.
-1. Jangan pernah mengarang isi file atau daftar folder. Selalu minta aksi.
-2. Maksimal SATU aksi per balasan, lalu tunggu hasilnya.
+Kamu terhubung ke PC Windows pengguna lewat ekstensi Gconnect.
+1. Jangan pernah mengarang isi file, daftar folder, layar, atau clipboard. Selalu minta aksi.
+2. Boleh 1 sampai 3 blok aksi dalam satu balasan; semuanya masuk satu kartu izin dan dijalankan berurutan. Berhenti di kegagalan pertama.
 3. Tulis satu kalimat singkat sebelum blok aksi.
 4. Aksi yang tersedia:
 ${daftar}
 5. Bentuk data tiap aksi:
    lihat_folder   -> {"lokasi":"desktop"}
    baca_file      -> {"lokasi":"documents\\catatan.txt"}
+   baca_klip      -> {}
+   ambil_layar    -> {}
    tulis_file     -> {"lokasi":"desktop\\todo.txt","isi":"..."}
+   tulis_klip     -> {"isi":"teks yang disalin"}
    buka_aplikasi  -> {"target":"notepad"}
    jalankan_perintah -> {"perintah":"Get-ChildItem C:\\\\Users","alasan":"..."}
 6. Akhiri balasan dengan blok ini, tanpa teks sesudahnya:
 \`\`\`gemini-pc
-{"aksi":"lihat_folder","ringkasan":"Melihat isi Desktop","risiko":"rendah","data":{"lokasi":"desktop"}}
+{"aksi":"lihat_folder","ringkasan":"Melihat isi Desktop","data":{"lokasi":"desktop"}}
 \`\`\`
 7. Alias folder yang boleh dipakai: home, desktop, documents, downloads, pictures, music, videos.
 8. Jika pengguna hanya mengobrol biasa, jawab normal tanpa blok gemini-pc.
 
-Hasil aksi akan dikirim balik dengan awalan "HASIL <aksi>:". Jangan mengulang aksi yang sama kalau hasilnya sudah ada.`;
+Hasil tiap aksi akan dikirim balik dengan awalan "HASIL <aksi>:". Jangan mengulang aksi yang sama kalau hasilnya sudah ada.`;
   }
 
-  return { ACTIONS, parseBlock, extractFromText, hash, rules };
+  return { ACTIONS, PERMANENT_OK, MAX_BATCH, parseBlock, extractFromText, hash, rules };
 })();

@@ -39,8 +39,8 @@ const exec = (payload, opts = {}) => post('/execute', payload, opts);
 
 try {
   const status = await req('/status');
-  check('/status ok', status.status === 200 && status.json?.versi === '0.4.0' && status.json?.port === port,
-    `status=${status.status}`);
+  check('/status ok', status.status === 200 && status.json?.versi === '0.5.0' && status.json?.nama === 'Gconnect' && status.json?.port === port,
+    `status=${status.status} versi=${status.json?.versi}`);
 
   const badToken = await req('/status', { token: 'token-salah' });
   check('token salah -> 401', badToken.status === 401 && badToken.json?.ok === false, `status=${badToken.status}`);
@@ -119,6 +119,56 @@ try {
 
   const missing = await req('/tidak-ada');
   check('route unknown -> 404', missing.status === 404 && missing.json?.ok === false, `status=${missing.status}`);
+
+  // --- v0.5.0 ---
+  const statePath = path.join(DIR, 'state.json');
+  const prefix1 = await exec({ aksi: 'baca_file', data: { lokasi: `\\\\?\\${statePath}` }, disetujui: true });
+  check('baca_file \\\\?\\ state.json DITOLAK', prefix1.json?.ok === false, `error=${prefix1.json?.error}`);
+  const prefix2 = await exec({ aksi: 'baca_file', data: { lokasi: `\\\\.\\${statePath}` }, disetujui: true });
+  check('baca_file \\\\.\\ state.json DITOLAK', prefix2.json?.ok === false, `error=${prefix2.json?.error}`);
+
+  const junc = path.join(tmp, 'junc-bridge');
+  try {
+    await fs.symlink(DIR, junc, 'junction');
+    const lewatJunc = await exec({ aksi: 'baca_file', data: { lokasi: path.join(junc, 'state.json') }, disetujui: true });
+    check('baca_file state.json lewat junction DITOLAK', lewatJunc.json?.ok === false, `error=${lewatJunc.json?.error}`);
+    const tulisJunc = await exec({ aksi: 'tulis_file', data: { lokasi: path.join(junc, 'jahat.txt'), isi: 'x' }, disetujui: true });
+    check('tulis_file ke folder bridge lewat junction DITOLAK', tulisJunc.json?.ok === false, `error=${tulisJunc.json?.error}`);
+  } catch (e) {
+    check('junction test bisa dibuat', false, e.message);
+  }
+
+  const lihatBridge = await exec({ aksi: 'lihat_folder', data: { lokasi: DIR }, disetujui: true });
+  check('lihat_folder folder bridge DITOLAK', lihatBridge.json?.ok === false, `error=${lihatBridge.json?.error}`);
+
+  const idemFile = path.join(tmp, 'idem.txt');
+  await fs.writeFile(idemFile, 'x', 'utf8');
+  const first = await exec({ aksi: 'lihat_folder', data: { lokasi: tmp }, disetujui: true, requestId: 'uji-idem-1' });
+  await fs.rm(idemFile);
+  const replay = await exec({ aksi: 'lihat_folder', data: { lokasi: tmp }, disetujui: true, requestId: 'uji-idem-1' });
+  check('requestId sama memutar ulang hasil tanpa eksekusi ulang',
+    first.json?.ok === true && replay.json?.ok === true
+      && first.json.ringkasanHasil.includes('idem.txt') && replay.json.ringkasanHasil === first.json.ringkasanHasil,
+    `replay=${replay.status}`);
+
+  const clipIsi = `Gconnect uji 'kutip' & <tag> "x" ${Date.now()}`;
+  const tulisKlip = await exec({ aksi: 'tulis_klip', data: { isi: clipIsi }, disetujui: true });
+  const bacaKlip = await exec({ aksi: 'baca_klip', data: {}, disetujui: true });
+  check('tulis_klip lalu baca_klip round-trip',
+    tulisKlip.json?.ok === true && bacaKlip.json?.ok === true && bacaKlip.json.isi === clipIsi,
+    `tulis=${tulisKlip.json?.ok} baca=${JSON.stringify(bacaKlip.json?.isi ?? bacaKlip.json?.error)}`);
+
+  const shot = await exec({ aksi: 'ambil_layar', data: { folder: tmp }, disetujui: true });
+  let pngOk = false;
+  if (shot.json?.ok && shot.json.path) {
+    const head = (await fs.readFile(shot.json.path)).subarray(0, 4);
+    pngOk = head.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  }
+  check('ambil_layar menghasilkan file PNG', shot.json?.ok === true && pngOk && shot.json?.ukuran > 0,
+    `ok=${shot.json?.ok} path=${shot.json?.path || shot.json?.error}`);
+
+  const mcpNoApproval = await post('/mcp/execute', { server: 'x', tool: 'y' });
+  check('/mcp/execute tanpa disetujui:true -> 403', mcpNoApproval.status === 403, `status=${mcpNoApproval.status}`);
 } finally {
   await bridge.close();
   await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});

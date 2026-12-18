@@ -1,11 +1,11 @@
-# Connector-Gemini
+# Gconnect v0.5.0
 
-Beri **Gemini web** (gemini.google.com) akses ke file dan shell di komputer lokal.
+Beri **Gemini web** (gemini.google.com) akses ke file, clipboard, layar, dan shell di PC Windows — dengan kartu persetujuan di panel extension.
 
 Gemini web tidak bisa memanggil `localhost` sendiri. Jadi ada dua bagian:
 
-- `bridge/server.mjs` — server HTTP kecil di `127.0.0.1:8765` yang mengeksekusi tool di komputermu. Tanpa dependency, cukup Node.
-- `extension/` — Chrome extension yang memantau balasan Gemini, menangkap blok JSON berisi tool call, menjalankannya lewat bridge, lalu menaruh hasilnya ke kotak chat.
+- `bridge/server.mjs` — server HTTP kecil di `127.0.0.1` (port 38471–38475) tanpa dependensi npm, cukup Node.js.
+- `extension/` — ekstensi Chrome/Edge (MV3) yang memantau balasan Gemini, menangkap blok aksi `gemini-pc`, meminta izin lewat panel, menjalankan aksi lewat bridge, lalu mengirim hasilnya ke kotak chat.
 
 ## Pasang
 
@@ -15,37 +15,61 @@ Gemini web tidak bisa memanggil `localhost` sendiri. Jadi ada dua bagian:
    .\start.ps1
    ```
 
-   Token tercetak di terminal.
+   Token tercetak di terminal (juga tersimpan di `bridge/state.json`, jangan dibagikan).
 
-2. Load extension:
-   - buka `chrome://extensions`
+2. Muat extension:
+   - buka `edge://extensions` (atau `chrome://extensions`)
    - aktifkan **Developer mode**
-   - **Load unpacked** → pilih folder `C:\Users\shint\Projects\Connector-Gemini\extension`
+   - **Load unpacked** → pilih folder `extension` proyek ini
 
-3. Klik ikon extension → paste token → **Simpan** → **Tes**.
+3. Klik ikon Gconnect → panel terbuka → tempel token → **Simpan** → **Tes koneksi**.
 
-4. Buka `gemini.google.com`, chat baru, klik **Copy primer** di popup, tempel sebagai pesan pertama.
+4. Buka `gemini.google.com`, chat baru, klik **Kirim ke chat** di seksi "Aturan untuk Gemini".
 
-5. Minta apa saja, misal: *"list isi folder Downloads lalu cari file pdf terbesar"*.
+5. Minta apa saja, misal: *"lihat isi folder Downloads"*. Gemini membalas dengan blok `gemini-pc`; kartu izin muncul di panel → **Izinkan**.
 
-## Tool
+## Aksi
 
-| Tool | Args | Fungsi |
-|---|---|---|
-| `run_shell` | `cmd`, `cwd?` | Jalankan perintah PowerShell (timeout 120s) |
-| `read_file` | `path`, `max_chars?` | Baca file teks |
-| `write_file` | `path`, `content` | Tulis/timpa file |
-| `list_dir` | `path` | Daftar isi folder |
+| Aksi | Data | Risiko | Izin awet |
+|---|---|---|---|
+| `lihat_folder` | `{lokasi}` | rendah | ya |
+| `baca_file` | `{lokasi}` | rendah | ya |
+| `baca_klip` | `{}` | sedang | ya |
+| `ambil_layar` | `{}` | rendah | ya |
+| `tulis_file` | `{lokasi, isi}` | sedang | tidak |
+| `tulis_klip` | `{isi}` | sedang | tidak |
+| `buka_aplikasi` | `{target}` | sedang | tidak |
+| `jalankan_perintah` | `{perintah, alasan?}` | tinggi | tidak |
+
+Alias folder: `home`, `desktop`, `documents`, `downloads`, `pictures`, `music`, `videos`.
+
+## Fitur v0.5.0
+
+- **Batch** — Gemini boleh menaruh sampai 3 blok `gemini-pc` dalam satu balasan (maks 5 dijalankan); semuanya masuk satu kartu izin, dieksekusi berurutan, berhenti di kegagalan pertama.
+- **Izin awet** — hanya untuk 4 aksi baca (`lihat_folder`, `baca_file`, `baca_klip`, `ambil_layar`), default mati, dikelola di seksi "Izin awet" panel. Aksi tulis/eksekusi tidak pernah auto-approve.
+- **Auto-tolak** — izin yang tidak dijawab dalam 5 menit kedaluwarsa dan tercatat `kedaluwarsa` di riwayat; notifikasi desktop saat izin menunggu.
+- **Layar & clipboard** — `ambil_layar` menyimpan PNG ke `Pictures\Gconnect\` dan menyalin gambar ke clipboard (tempel dengan Ctrl+V); `baca_klip`/`tulis_klip` membaca/menulis clipboard teks.
+- **Panel MCP** — daftar server dari `bridge/mcp-servers.json` (format `{ "mcpServers": { "nama": { "command": "...", "args": [...] } } }`), pilih tool + argumen JSON → tetap lewat kartu izin → `POST /mcp/execute`.
+- **Jeda darurat** — tombol **Jeda** di header membekukan semua permintaan Gemini (persisten sampai **Lanjutkan**); pending yang ada ditolak.
 
 ## Keamanan
 
-- Server hanya listen di `127.0.0.1`, tidak bisa diakses dari LAN.
-- Setiap request wajib token (`bridge/token.txt`, dibuat otomatis).
-- Request dengan `Origin: https://...` ditolak, jadi halaman web lain tidak bisa memanggilnya.
-- Semua pemanggilan dicatat di `bridge/audit.log`.
+- Bridge hanya listen di `127.0.0.1`, wajib header `x-bridge-token` (dibandingkan `timingSafeEqual`), menolak Origin non-extension, body maks 2 MB.
+- `risiko` dan `label` selalu diambil dari tabel lokal extension — field `risiko` dari balasan Gemini diabaikan.
+- Baca/tulis tidak bisa menjangkau folder `bridge/` (token, riwayat, config MCP): dicek dengan `realpath`, prefix `\\?\`/`\\.\` ditolak, junction/symlink/8.3 short name ter-resolve.
+- `/execute` menerima `requestId` untuk idempotency (maks 100 hasil diputar ulang, tidak dieksekusi dua kali).
+- `jalankan_perintah` memblokir `format`, `diskpart`, `bcdedit`, `shutdown`, penghapusan yang menyasar `\Windows`, dan `reg delete` HKLM.
+- Semua pemanggilan dicatat di `bridge/history.json` (maks 200 entri).
 
-Bridge ini menjalankan perintah shell apa pun sebagai user kamu. Perlakukan token seperti password.
+Bridge ini menjalankan perintah shell sebagai user kamu. Perlakukan token seperti password.
+
+## Tes
+
+```powershell
+node bridge\selftest.mjs
+node extension\content\protocol.test.mjs
+```
 
 ## Kalau Gemini ubah tampilan
 
-Deteksi tool call ada di `extension/content.js`. Yang dicari: elemen `<code>` di luar pesan user yang isinya JSON valid dengan field `tool`. Kalau Gemini mengganti struktur DOM, sesuaikan selector `SKIP` dan `composer()`.
+Selector DOM ada di `extension/content/adapter.js` (`SELECTORS`). Yang dicari: elemen `<code>`/`<pre>` di luar pesan user yang berisi JSON valid dengan field `aksi`. Kalau Gemini mengganti struktur DOM, sesuaikan `containers`, `composer`, `send`, dan `userBlock`.
