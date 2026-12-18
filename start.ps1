@@ -7,5 +7,5 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 
 $node = node -v
-Write-Host "Gconnect — Node $node" -ForegroundColor DarkGray
+Write-Host "Gconnect - Node $node" -ForegroundColor DarkGray
 node bridge\server.mjs
