@@ -33,6 +33,10 @@ rilis v0.5.0 tanpa dependensi npm baru.
   terverifikasi; `ambil_layar` menyimpan PNG + menyalin ke clipboard).
 - Anti-goal: aksi `jalankan_perintah` bisa disetujui otomatis tanpa klik. Tidak
   boleh terjadi lewat jalur mana pun.
+- Tidak memakai fitur Gemini **Connected Apps / MCP HTTPS** (dialog "Connect to an MCP
+  server"): butuh URL `https://` yang dijangkau server Google → butuh tunnel publik,
+  latensi lebih tinggi dari loopback extension, dan kartu izin panel hilang. Extension
+  tetap satu-satunya jalur.
 
 ## 4. Batasan
 
@@ -171,6 +175,14 @@ izin dan kartu hasil yang berkaca; seksi lain flat dengan garis pemisah). Semua
 temuan antislop/impeccable sudah diterapkan: tanpa glow berwarna, teks minimum 12px,
 kontras ≥ 4.5:1, fokus keyboard terlihat, `aria-live` pada kartu izin, `role=alert`
 pada pesan galat. Seksi tambahan: banner jeda, daftar aksi batch, izin awet, MCP.
+
+**Bahasa visual status (revisi anti-slop):** tidak ada badge/chip pill berwarna pastel.
+- Risiko = titik kotak 7px berwarna + teks tinta (`ink-soft`); item batch berisiko
+  tinggi/sedang diberi garis tepi kiri 2px berwarna.
+- Status riwayat & MCP = titik bulat 6px berwarna + teks tinta (tanpa latar chip).
+- Status koneksi di header = `● terhubung` polos, tanpa kapsul.
+- Warna hanya dipakai pada titik dan garis tepi; teks tetap tinta. Skala teks minimum
+  12px; kontras teks ≥ 4.5:1.
 
 ## 7. Yang diserahkan ke builder
 
