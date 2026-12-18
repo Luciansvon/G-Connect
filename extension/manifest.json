@@ -3,7 +3,7 @@
   "name": "Gconnect",
   "version": "0.5.0",
   "description": "Hubungkan Gemini Web ke PC Windows dengan kartu persetujuan.",
-  "permissions": ["sidePanel", "storage", "tabs", "alarms", "notifications"],
+  "permissions": ["sidePanel", "storage", "tabs", "alarms", "notifications", "scripting"],
   "host_permissions": ["http://127.0.0.1/*", "https://gemini.google.com/*"],
   "background": { "service_worker": "background.js" },
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },

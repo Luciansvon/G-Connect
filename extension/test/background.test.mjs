@@ -226,6 +226,29 @@ try {
   await new Promise((r) => setTimeout(r, 100));
   exp2Logs = await countExp2();
   check('GET_STATE/alarm paralel pada kedaluwarsa hanya satu log', exp2Logs === 1, `logs=${exp2Logs}`);
+
+  // 16. CHECK_TAB menyuntik ulang content script yang hilang setelah ekstensi di-reload
+  const queryAsli = chrome.tabs.query;
+  const sendAsli = chrome.tabs.sendMessage;
+  let injected = false;
+  chrome.tabs.query = async () => [{ id: 9, active: true }];
+  chrome.tabs.sendMessage = async (tabId, msg) => {
+    if (msg.type === 'PING_ADAPTER') {
+      if (!injected) throw new Error('Could not establish connection.');
+      return { ok: true, composer: true, container: 'model-response', sendButton: true };
+    }
+    return sendAsli(tabId, msg);
+  };
+  chrome.scripting = {
+    executeScript: async ({ target, files }) => {
+      injected = target.tabId === 9 && files.includes('content/adapter.js');
+    },
+  };
+  const cek = await send({ type: 'CHECK_TAB' });
+  check('CHECK_TAB menyuntik ulang content script yang hilang',
+    cek.ok === true && injected === true && cek.status?.composer === true, JSON.stringify(cek));
+  chrome.tabs.query = queryAsli;
+  chrome.tabs.sendMessage = sendAsli;
 } finally {
   await bridge.close();
   await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});

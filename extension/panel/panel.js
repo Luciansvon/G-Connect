@@ -65,6 +65,7 @@ function renderAdapter(adapter) {
     box.innerHTML = '<div class="line"><span>Tab Gemini</span><b>belum terhubung</b></div>';
     return;
   }
+  if (adapter.ok && $('alert').textContent.includes('Content script')) showAlert('');
   const ok = (v) => (v ? '<b class="yes">ya</b>' : '<b class="no">tidak</b>');
   box.innerHTML = `
     <div class="line"><span>Kontainer balasan</span><b>${esc(adapter.container || 'tidak ketemu')}</b></div>
@@ -428,5 +429,6 @@ chrome.runtime.onMessage.addListener((msg) => {
 load().then(() => {
   testConnection();
   loadMcp();
+  send('CHECK_TAB');
 });
 refreshHistory();

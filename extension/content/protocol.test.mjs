@@ -61,6 +61,8 @@ check('aksi tulis/eksekusi tidak eligible izin awet',
 check('aturan memuat bentuk blok', P.rules().includes('```gemini-pc'), true);
 check('aturan menyebut batch', /1 sampai 3 blok/.test(P.rules()), true);
 check('aturan memakai nama Gconnect', P.rules().includes('Gconnect') && !P.rules().includes('Gemini on Duty'), true);
+check('normalizeText menyamakan baris baru rich editor',
+  P.normalizeText('HASIL lihat_folder:\nC:\\Users\\shint').includes(P.normalizeText('HASIL lihat_folder:').slice(0, 18)), true);
 
 const contohBaris = P.rules().split('\n').filter((l) => /-> \{/.test(l));
 const contohValid = contohBaris.map((l) => {

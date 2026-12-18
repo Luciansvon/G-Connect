@@ -114,9 +114,39 @@ function pendingText(p) {
   return p?.text || '';
 }
 
+async function findGeminiTab() {
+  const active = await chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true, currentWindow: true });
+  if (active.length) return active[0];
+  const all = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+  return all.find((t) => t.active) || all[0] || null;
+}
+
+async function ensureAdapter(tabId) {
+  try {
+    const status = await chrome.tabs.sendMessage(tabId, { type: 'PING_ADAPTER' });
+    if (status) return status;
+  } catch {
+    /* content script hilang setelah ekstensi/tab di-reload; coba suntik ulang */
+  }
+  if (!chrome.scripting?.executeScript) throw new Error('Content script belum siap. Muat ulang tab Gemini.');
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content/protocol.js', 'content/adapter.js'],
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const status = await chrome.tabs.sendMessage(tabId, { type: 'PING_ADAPTER' });
+    if (status) return status;
+  } catch {
+    /* halaman belum siap / dibatasi browser */
+  }
+  throw new Error('Content script belum siap. Muat ulang tab Gemini.');
+}
+
 async function sendToTab(tabId, text) {
   if (!tabId) return { ok: false, error: 'Tab Gemini tidak diketahui.' };
   try {
+    await ensureAdapter(tabId);
     return await chrome.tabs.sendMessage(tabId, { type: 'SEND_TO_GEMINI', text });
   } catch (e) {
     return { ok: false, error: 'Tab Gemini tidak merespons: ' + e.message };
@@ -471,13 +501,14 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         }
 
         case 'CHECK_TAB': {
-          const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
-          if (!tabs.length) return respond({ ok: false, error: 'Tab gemini.google.com tidak terbuka.' });
+          const tab = await findGeminiTab();
+          if (!tab) return respond({ ok: false, error: 'Tab gemini.google.com tidak terbuka.' });
           try {
-            const status = await chrome.tabs.sendMessage(tabs[0].id, { type: 'PING_ADAPTER' });
-            return respond({ ok: true, tabId: tabs[0].id, status });
+            const status = await ensureAdapter(tab.id);
+            await patch({ adapter: { ...status, at: Date.now() } });
+            return respond({ ok: true, tabId: tab.id, status });
           } catch (e) {
-            return respond({ ok: false, error: 'Content script belum siap. Muat ulang tab Gemini.' });
+            return respond({ ok: false, error: e.message });
           }
         }
 
@@ -504,8 +535,8 @@ if (chrome.notifications?.onClicked) {
     if (id !== NOTIF_PENDING && id !== NOTIF_EXPIRED) return;
     clearNotif(id);
     try {
-      const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
-      if (tabs[0]?.id) await chrome.sidePanel.open({ tabId: tabs[0].id });
+      const tab = await findGeminiTab();
+      if (tab?.id) await chrome.sidePanel.open({ tabId: tab.id });
     } catch {
       /* sidePanel.open butuh gestur pengguna; abaikan bila ditolak */
     }

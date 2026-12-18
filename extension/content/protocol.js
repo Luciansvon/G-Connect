@@ -75,6 +75,12 @@ globalThis.Gconnect = (() => {
     return out;
   }
 
+  // Rich editor (Quill/ProseMirror) sering mengubah baris baru jadi elemen blok,
+  // jadi textContent tidak memuat "\n" yang sama dengan teks asli.
+  function normalizeText(str) {
+    return String(str ?? '').replace(/\s+/g, '');
+  }
+
   // FNV-1a 32-bit. Cukup untuk kunci dedupe, bukan kriptografi.
   function hash(str) {
     let h = 0x811c9dc5;
@@ -116,5 +122,5 @@ ${daftar}
 Hasil tiap aksi akan dikirim balik dengan awalan "HASIL <aksi>:". Jangan mengulang aksi yang sama kalau hasilnya sudah ada.`;
   }
 
-  return { ACTIONS, PERMANENT_OK, MAX_BATCH, parseBlock, extractFromText, hash, rules };
+  return { ACTIONS, PERMANENT_OK, MAX_BATCH, parseBlock, extractFromText, normalizeText, hash, rules };
 })();

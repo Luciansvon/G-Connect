@@ -133,24 +133,38 @@
     }
   }
 
+  function boxText(box) {
+    return box.tagName === 'TEXTAREA' || box.tagName === 'INPUT' ? box.value : box.textContent;
+  }
+
+  function hasInserted(box, text) {
+    const needle = P.normalizeText(text).slice(0, 30);
+    return Boolean(needle) && P.normalizeText(boxText(box)).includes(needle);
+  }
+
   function insertText(box, text) {
     box.focus();
     if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
       box.value = text;
       box.dispatchEvent(new Event('input', { bubbles: true }));
-      return box.value.includes(text.slice(0, 20));
+      return hasInserted(box, text);
     }
     const range = document.createRange();
     range.selectNodeContents(box);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
-    const ok = document.execCommand('insertText', false, text);
-    if (!ok || !box.textContent.includes(text.slice(0, 20))) {
+    let ok = false;
+    try {
+      ok = document.execCommand('insertText', false, text);
+    } catch {
+      ok = false;
+    }
+    if (!ok || !hasInserted(box, text)) {
       box.textContent = text;
       box.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     }
-    return box.textContent.includes(text.slice(0, 20));
+    return hasInserted(box, text);
   }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
