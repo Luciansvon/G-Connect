@@ -94,9 +94,10 @@ gerbang sebenarnya; `chrome-extension://palsu` lolos regex tapi tetap butuh toke
 |---|---|---|---|
 | `ambil_layar` | PowerShell + `System.Windows.Forms`/`System.Drawing`: `CopyFromScreen` seluruh `VirtualScreen` → PNG ke `Pictures\Gconnect\layar-<yyyyMMdd-HHmmss>.png` → salin ke clipboard → balas `{path, lebar, tinggi, ukuran}`. | rendah | ya |
 | `baca_klip` | `Get-Clipboard -Raw`, paksa output UTF-8 (`[Console]::OutputEncoding`), potong 8000 char. Bila clipboard bukan teks → error jelas. | sedang | ya |
-| `tulis_klip` | `Set-Clipboard` dengan nilai dikirim base64 UTF-8 (aman dari kutip/karakter khusus). | sedang | ya |
+| `tulis_klip` | `Set-Clipboard` dengan nilai dikirim base64 UTF-8 (aman dari kutip/karakter khusus). | sedang | tidak |
 
-`tulis_klip` tidak eligible izin awet. Rincian eligibility: 6.2 butir 1 dan 6.4 butir 1.
+Eligibility izin awet: `lihat_folder`, `baca_file`, `baca_klip`, `ambil_layar` (4 aksi baca).
+`tulis_klip` dan semua aksi tulis/eksekusi tidak pernah eligible.
 
 #### B. Batch aksi beruntun
 
